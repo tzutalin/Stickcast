@@ -57,6 +57,7 @@ Wording in the console changes over time; follow the equivalent step if a label 
 
 - The public app name is "Stickcast" (`app_name` in `strings.xml`). Keep "AirPlay" and "AirScreen" (third-party trademarks) out of the name.
 - The GPL source URL in `app/src/main/assets/licenses.txt` is https://github.com/tzutalin/Stickcast. Push the exact source of each release (tag it) before uploading the APK.
+- GitHub release: tag `vX.Y.Z`, then attach the signed APK as **`Stickcast.apk`**. The README's sideload guide links to `releases/latest/download/Stickcast.apk`, so keep that exact file name.
 - Host the privacy policy at a public URL. With GitHub Pages serving `/docs` from the default branch, it is https://tzutalin.github.io/Stickcast/privacy.html.
 - Capture the screenshots and finalize store text.
 

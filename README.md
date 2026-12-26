@@ -1,19 +1,108 @@
 # Stickcast
 
-Stickcast is an open-source AirPlay receiver for Amazon Fire TV. Install it on a Fire TV Stick and it shows up as an AirPlay target on your home network:
+Stickcast is a free, open-source alternative to AirScreen for Amazon Fire TV. Install it on your own Fire TV Stick and it shows up as an AirPlay target on your home network:
 
 - **Screen mirroring with sound** from an iPhone, iPad or Mac (Control Center → Screen Mirroring).
 - **Video casting**: tap the AirPlay icon in a video player and the TV plays the video stream itself (HLS), not a mirror of your screen.
 
-It is built on the [UxPlay](https://github.com/FDH2/UxPlay) protocol library (C, built with the Android NDK) and a small JNI bridge. The decoding, playback and TV UI are in Kotlin. There are no analytics, accounts or ads.
+You can use it on your own devices at home, with no account, subscription, ads or analytics. You can also build it yourself, change it and share it under the GPL (see [License](#license)).
+
+It is built on the [UxPlay](https://github.com/FDH2/UxPlay) protocol library (C, built with the Android NDK) and a small JNI bridge. The decoding, playback and TV UI are in Kotlin.
 
 Status: tested on a Fire TV Stick HD (Fire OS 7, API 28) with a current iPhone. Use it on a trusted home Wi-Fi only. AirPlay has no access control here, so anyone on the same network can cast to the TV (see `docs/security.md`).
 
-"AirPlay" is a trademark of Apple Inc. Stickcast is not affiliated with or endorsed by Apple or Amazon.
+"AirPlay" is a trademark of Apple Inc. "AirScreen" is a trademark of its owner. Stickcast is not affiliated with or endorsed by Apple, Amazon or the makers of AirScreen.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph Sender["iPhone / iPad / Mac"]
+        CC["Control Center<br/>Screen Mirroring"]
+        VP["Video player<br/>AirPlay button"]
+    end
+
+    subgraph TV["Fire TV running Stickcast"]
+        MDNS["mDNS advertiser<br/>(name: Stickcast)"]
+        UX["UxPlay core (C, NDK)<br/>pairing, FairPlay, RTSP, RTP"]
+        JNI["JNI bridge"]
+        SVC["ReceiverService<br/>(background service)"]
+        VR["VideoRenderer<br/>H.264 → MediaCodec"]
+        AR["AudioRenderer<br/>AAC-ELD → AudioTrack"]
+        HLS["Cast player<br/>Media3 / ExoPlayer (HLS)"]
+        SCREEN["TV screen + speakers"]
+    end
+
+    Sender -. "1. finds it on Wi-Fi (mDNS)" .-> MDNS
+    CC -- "2a. mirror: encrypted screen + audio stream" --> UX
+    VP -- "2b. cast: video URL (HLS)" --> UX
+    UX --> JNI --> SVC
+    SVC -- mirroring --> VR --> SCREEN
+    SVC -- mirroring --> AR --> SCREEN
+    SVC -- casting --> HLS --> SCREEN
+```
+
+1. Stickcast advertises itself on the local network with mDNS, so it appears in the sender's AirPlay list.
+2. When you pick it, the sender and UxPlay do the AirPlay handshake (pairing and FairPlay key exchange).
+   - **Mirroring:** the sender streams its screen as H.264 video and AAC-ELD audio. Stickcast decodes both with the Fire TV's hardware decoders.
+   - **Casting:** the sender passes the video's stream address. Stickcast plays it directly with ExoPlayer, while the sender controls play, pause and seek. The phone is free to do other things, and the video plays at full quality.
+3. When the sender stops, or you press Back or Home on the remote, the session ends and Stickcast returns to its idle screen.
+
+Everything stays on your local network. Stickcast has no servers.
+
+## Install on Fire TV
+
+Stickcast is not in the Amazon Appstore yet, so you install it yourself ("sideloading"). It takes about 10 minutes. The menu names below are from Fire OS 7 and may differ slightly on other versions.
+
+### 1. Turn on Developer Options
+
+1. On the Fire TV, open **Settings** (gear icon) → **My Fire TV**.
+2. If you see **Developer Options**, skip to step 2.
+3. Otherwise open **About**, highlight your device name (for example "Fire TV Stick") and press the **select** button on the remote **7 times**. A message says "You are now a developer".
+4. Press Back. **Developer Options** now appears under **My Fire TV**.
+
+### 2. Allow installing the app
+
+Pick one of the two ways below.
+
+**Option A: on the TV with the Downloader app (no computer needed)**
+
+1. On the Fire TV home screen, search for **Downloader** (by AFTVnews) and install it. It's free.
+2. Go to **Settings → My Fire TV → Developer Options → Install unknown apps** (older versions call it **Apps from Unknown Sources**) and turn it **ON** for **Downloader**.
+3. Open Downloader and allow file access if it asks.
+4. In the URL box, enter the APK link from the [Releases page](https://github.com/tzutalin/Stickcast/releases/latest), for example `https://github.com/tzutalin/Stickcast/releases/latest/download/Stickcast.apk`. Then select **Go**.
+5. When the download finishes, select **Install**, then **Open**.
+6. Optional: delete the downloaded APK when Downloader offers to, to save space.
+
+**Option B: from a computer with adb**
+
+1. Go to **Settings → My Fire TV → Developer Options** and turn on **ADB debugging**.
+2. Find the TV's IP address in **Settings → My Fire TV → About → Network**.
+3. On a computer on the same Wi-Fi, install the [Android platform-tools](https://developer.android.com/tools/releases/platform-tools) (for example `brew install android-platform-tools` on macOS).
+4. Download the APK from the [Releases page](https://github.com/tzutalin/Stickcast/releases/latest), or build it yourself (see [Development](#development)).
+5. Connect and install:
+
+   ```
+   adb connect <tv-ip>:5555
+   adb install Stickcast.apk
+   ```
+
+6. The first time, the TV asks **"Allow USB debugging?"**. Check **Always allow from this computer** and select **OK**, then run `adb install` again if it failed.
+7. When you're done, you can turn **ADB debugging** off again.
+
+### 3. First run
+
+1. Open Stickcast from **Your Apps & Channels** (hold the Home button → **Apps**). You can move it to the front of the row so it's easy to find.
+2. The idle screen shows the receiver name. Stickcast keeps running in the background after that, and starts again after a reboot.
+3. Follow [Usage](#usage) to mirror or cast.
+
+To update, install the new APK the same way. Your settings are kept. To remove it, go to **Settings → Applications → Manage Installed Applications → Stickcast → Uninstall**.
+
+If Stickcast doesn't appear on the iPhone, check that both devices are on the same Wi-Fi network (not a guest network) and that the router doesn't block devices from seeing each other (often called "AP isolation" or "client isolation").
 
 ## Usage
 
-1. Install Stickcast on the Fire TV, either from the Amazon Appstore or by sideloading an APK (see below).
+1. Install Stickcast on the Fire TV (see [Install on Fire TV](#install-on-fire-tv)).
 2. Open it once. The receiver then keeps running in the background. It also starts after the TV reboots ("Start on boot" in Settings, on by default).
 3. On the iPhone, iPad or Mac, connect to the same Wi-Fi network as the TV.
 4. To mirror, open Control Center → Screen Mirroring and pick the receiver, which is called "Stickcast" by default. No PIN is asked for.
