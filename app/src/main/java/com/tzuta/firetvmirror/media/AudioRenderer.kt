@@ -10,6 +10,7 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import java.util.ArrayDeque
 
 /**
@@ -179,6 +180,7 @@ class AudioRenderer(
     }
 
     /** Test hook: waits until the current session has handled every queued command. */
+    @VisibleForTesting
     internal fun awaitIdle(timeoutMs: Long = 2000): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         synchronized(lock) {

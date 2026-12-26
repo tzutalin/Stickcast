@@ -18,13 +18,16 @@ class AudioRendererVolumeTest {
         val gains = CopyOnWriteArrayList<Float>().apply { add(initialGain) }
         val frames = CopyOnWriteArrayList<Long>() // pts of decoded frames
         val flushes = AtomicInteger()
-        val firstDecodeStarted = CountDownLatch(1)
         @Volatile var gate: CountDownLatch? = null // when set, decode() blocks until opened
+        @Volatile private var entered = CountDownLatch(1) // armed together with the gate
+        /** Gates the next decode and returns once armed; use [awaitGatedDecode] to wait for it. */
+        fun armGate() { entered = CountDownLatch(1); gate = CountDownLatch(1) }
+        /** Waits until the renderer thread is blocked inside the gated decode. */
+        fun awaitGatedDecode() = assertTrue("decode never reached the gate", entered.await(2, TimeUnit.SECONDS))
         @Volatile var failNext = false
         @Volatile var released = false
         override fun decode(data: ByteArray, ptsUs: Long) {
-            firstDecodeStarted.countDown()
-            gate?.await(5, TimeUnit.SECONDS)
+            gate?.let { g -> entered.countDown(); g.await(5, TimeUnit.SECONDS) }
             if (failNext) { failNext = false; throw IllegalStateException("boom") }
             frames.add(ptsUs)
         }
@@ -99,9 +102,9 @@ class AudioRendererVolumeTest {
         renderer.queue(ByteArray(10), 0)
         idle()
         val b = created.single()
-        b.gate = CountDownLatch(1)
+        b.armGate()
         renderer.queue(ByteArray(10), 1) // blocks inside decode
-        assertTrue(b.firstDecodeStarted.await(2, TimeUnit.SECONDS))
+        b.awaitGatedDecode()
         for (i in 2L..60L) renderer.queue(ByteArray(10), i)
         b.gate!!.countDown()
         idle()
@@ -117,9 +120,9 @@ class AudioRendererVolumeTest {
         renderer.queue(ByteArray(10), 0)
         idle()
         val b = created.single()
-        b.gate = CountDownLatch(1)
+        b.armGate()
         renderer.queue(ByteArray(10), 1) // in flight
-        assertTrue(b.firstDecodeStarted.await(2, TimeUnit.SECONDS))
+        b.awaitGatedDecode()
         for (i in 2L..6L) renderer.queue(ByteArray(10), i) // stale
         renderer.flush()
         renderer.queue(ByteArray(10), 100)
@@ -180,9 +183,9 @@ class AudioRendererVolumeTest {
         renderer.queue(ByteArray(10), 0)
         idle()
         val old = created.single()
-        old.gate = CountDownLatch(1)
+        old.armGate()
         renderer.queue(ByteArray(10), 1) // old thread stuck in decode
-        assertTrue(old.firstDecodeStarted.await(2, TimeUnit.SECONDS))
+        old.awaitGatedDecode()
         renderer.release() // non-blocking even though the old thread is stuck
         renderer.configure(8, 480)
         renderer.queue(ByteArray(10), 2)
