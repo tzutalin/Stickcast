@@ -31,11 +31,14 @@ android {
 
     signingConfigs {
         keystoreProps?.let { props ->
+            fun prop(key: String): String =
+                requireNotNull(props.getProperty(key)?.takeIf { it.isNotBlank() }) { "keystore.properties is missing $key" }
             create("release") {
-                storeFile = file(props.getProperty("storeFile"))
-                storePassword = props.getProperty("storePassword")
-                keyAlias = props.getProperty("keyAlias")
-                keyPassword = props.getProperty("keyPassword")
+                // A relative storeFile resolves against the app/ module directory; prefer an absolute path.
+                storeFile = file(prop("storeFile")).also { require(it.isFile) { "Keystore not found: $it" } }
+                storePassword = prop("storePassword")
+                keyAlias = prop("keyAlias")
+                keyPassword = prop("keyPassword")
             }
         }
     }
