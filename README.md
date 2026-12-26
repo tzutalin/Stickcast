@@ -1,6 +1,6 @@
 # Stickcast
 
-Stickcast is a free, open-source alternative to AirScreen for Amazon Fire TV. Install it on your own Fire TV Stick and it shows up as an AirPlay target on your home network:
+Stickcast is a free, open-source alternative to AirScreen for Amazon Fire TV. Install it on your own Fire TV Stick ([download the APK](https://github.com/tzutalin/Stickcast/releases/latest), no build needed) and it shows up as an AirPlay target on your home network:
 
 - **Screen mirroring with sound** from an iPhone, iPad or Mac (Control Center → Screen Mirroring).
 - **Video casting**: tap the AirPlay icon in a video player and the TV plays the video stream itself (HLS), not a mirror of your screen.
@@ -52,7 +52,9 @@ Everything stays on your local network. Stickcast has no servers.
 
 ## Install on Fire TV
 
-Stickcast is not in the Amazon Appstore yet, so you install it yourself ("sideloading"). It takes about 10 minutes. The menu names below are from Fire OS 7 and may differ slightly on other versions.
+Stickcast is not in the Amazon Appstore yet, so you install it yourself ("sideloading"). It takes about 10 minutes.
+
+You don't need to build anything: download the ready-made, signed APK (`Stickcast.apk`) from the [Releases page](https://github.com/tzutalin/Stickcast/releases/latest) and install it with either option below. Building from source (see [Setup](#setup)) is only needed if you want to change the code. The menu names below are from Fire OS 7 and may differ slightly on other versions.
 
 ### 1. Turn on Developer Options
 
@@ -112,6 +114,8 @@ If Stickcast doesn't appear on the iPhone, check that both devices are on the sa
 To rename the receiver or change "Start on boot", open Stickcast → Settings. Names are limited to 50 bytes (UTF-8) because of the mDNS instance-name limit. A rename during an active session takes effect after the session ends. Settings also has the open-source licenses.
 
 ## Setup
+
+This section is for building Stickcast from source. To just use it, download the prebuilt `Stickcast.apk` from the [Releases page](https://github.com/tzutalin/Stickcast/releases/latest) and follow [Install on Fire TV](#install-on-fire-tv).
 
 Requirements:
 
