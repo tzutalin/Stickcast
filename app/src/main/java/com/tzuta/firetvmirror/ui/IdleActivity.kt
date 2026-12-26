@@ -15,6 +15,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.tzuta.firetvmirror.R
 import com.tzuta.firetvmirror.nativebridge.AirPlayNative
 import com.tzuta.firetvmirror.nativebridge.DeviceIdentity
+import com.tzuta.firetvmirror.media.AudioRenderer
 import com.tzuta.firetvmirror.spike.SpikeVideoDecoder
 import java.util.concurrent.Executors
 
@@ -24,6 +25,7 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var multicastLock: WifiManager.MulticastLock? = null
     private lateinit var surfaceView: SurfaceView
     private val decoder = SpikeVideoDecoder { w, h -> runOnUiThread { fitSurface(w, h) } }
+    private val audio = AudioRenderer() // TEMPORARY: Task 7 moves this into ReceiverService
     private val nativeExecutor = Executors.newSingleThreadExecutor()
 
     // Log each callback type once.
@@ -108,6 +110,7 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onDestroy() {
         super.onDestroy()
         decoder.release()
+        audio.release()
         nativeExecutor.shutdown()
     }
 
@@ -128,6 +131,7 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         override fun onConnectionClosed(reason: Int) {
             Log.i(TAG, "onConnectionClosed reason=$reason")
             decoder.reset()
+            audio.release() // reusable: next onAudioFormat restarts it
             showOverlay(true)
             setStatus("Ready \u2014 select 'TV Mirror Receiver' in Screen Mirroring")
         }
@@ -148,11 +152,24 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         override fun onAudioFormat(ct: Int, samplesPerFrame: Int) {
             Log.i(TAG, "onAudioFormat ct=$ct spf=$samplesPerFrame (expect ct=8)")
+            audio.configure(ct, samplesPerFrame)
         }
 
-        override fun onAudioData(data: ByteArray, ptsUs: Long) = logOnce("adata", "onAudioData first: ${data.size} B pts=$ptsUs")
-        override fun onAudioFlush() = logOnce("aflush", "onAudioFlush")
-        override fun onVolume(db: Float) = logOnce("vol", "onVolume db=$db")
+        override fun onAudioData(data: ByteArray, ptsUs: Long) {
+            logOnce("adata", "onAudioData first: ${data.size} B pts=$ptsUs")
+            audio.queue(data, ptsUs)
+        }
+
+        override fun onAudioFlush() {
+            logOnce("aflush", "onAudioFlush")
+            audio.flush()
+        }
+
+        override fun onVolume(db: Float) {
+            Log.i(TAG, "onVolume db=$db")
+            audio.setVolumeDb(db)
+        }
+
         override fun onHlsPlay(url: String, startPositionSec: Float) = logOnce("hplay", "onHlsPlay $url @$startPositionSec")
         override fun onHlsScrub(positionSec: Float) = logOnce("hscrub", "onHlsScrub $positionSec")
         override fun onHlsRate(rate: Float) = logOnce("hrate", "onHlsRate $rate")
