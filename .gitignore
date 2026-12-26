@@ -3,3 +3,9 @@ build/
 .gradle/
 local.properties
 *.keystore
+app/src/main/cpp/third_party/*/lib
+app/src/main/cpp/third_party/*/include
+.idea/
+*.iml
+.cxx/
+app/.cxx/
