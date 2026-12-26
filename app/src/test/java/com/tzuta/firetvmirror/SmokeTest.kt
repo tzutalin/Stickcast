@@ -14,6 +14,6 @@ class SmokeTest {
     fun idleActivityShowsTitle() {
         val activity = Robolectric.buildActivity(IdleActivity::class.java).setup().get()
         val title = activity.findViewById<TextView>(R.id.idle_title)
-        assertEquals("TV Mirror Receiver", title.text.toString())
+        assertEquals("Laura FireTV AirScreen", title.text.toString())
     }
 }

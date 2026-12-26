@@ -81,7 +81,7 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private fun startNative(mac: String, keyPath: String) {
         val ok = try {
             AirPlayNative.start(
-                name = "TV Mirror Receiver",
+                name = getString(R.string.app_name),
                 macAddress = mac,
                 keyFilePath = keyPath,
                 hlsEnabled = false,
@@ -91,8 +91,11 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             Log.e(TAG, "native library unavailable", e)
             false
         }
-        setStatus(if (ok) "Ready \u2014 select 'TV Mirror Receiver' in Screen Mirroring" else "Failed to start")
+        setStatus(if (ok) readyText() else "Failed to start")
     }
+
+    private fun readyText() =
+        "Ready \u2014 select '${getString(R.string.app_name)}' in Screen Mirroring"
 
     private fun setStatus(text: String) = runOnUiThread { status.text = text }
 
@@ -133,7 +136,7 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             decoder.reset()
             audio.release() // reusable: next onAudioFormat restarts it
             showOverlay(true)
-            setStatus("Ready \u2014 select 'TV Mirror Receiver' in Screen Mirroring")
+            setStatus(readyText())
         }
 
         override fun onVideoFormat(width: Int, height: Int) {
