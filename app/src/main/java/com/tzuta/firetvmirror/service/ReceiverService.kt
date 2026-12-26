@@ -93,6 +93,10 @@ class ReceiverService : Service() {
     private var currentNetwork: Network? = null
     private var currentIpv4: Set<String>? = null
     private var startAttempt = 0
+
+    /** Bumped by every restart request; a start-failure report from an older generation is stale. */
+    private var startGeneration = 0
+    @Volatile private var destroyed = false
     private val restartRunnable = Runnable { startAttempt = 0; restartNative() }
     private val retryRunnable = Runnable { restartNative() }
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -123,6 +127,7 @@ class ReceiverService : Service() {
                 currentIpv4 = null
                 main.removeCallbacks(restartRunnable)
                 main.removeCallbacks(retryRunnable)
+                startGeneration++
                 dispatch(ReceiverEvent.NetworkLost)
                 resetMedia()
                 nativeExecutor.execute {
@@ -155,6 +160,8 @@ class ReceiverService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        destroyed = true // first: no retry/restart/endSession may touch the executor after this
+        currentNetwork = null
         connectivity?.unregisterNetworkCallback(networkCallback)
         main.removeCallbacksAndMessages(null)
         nativeExecutor.execute { server.stop() }
@@ -174,6 +181,7 @@ class ReceiverService : Service() {
     private fun dispatch(event: ReceiverEvent) {
         // Posting inside the lock keeps the side effects in the same order as the state changes.
         synchronized(stateFlow) {
+            if (event !is ReceiverEvent.Connected && event !is ReceiverEvent.NetworkAvailable) sessionEvents++
             val old = stateFlow.value
             val new = reduce(old, event)
             stateFlow.value = new
@@ -182,10 +190,6 @@ class ReceiverService : Service() {
     }
 
     private fun onStateChanged(old: ReceiverState, new: ReceiverState) {
-        if (endingFrom != null && stateFlow.value != endingFrom) {
-            endingFrom = null
-            main.removeCallbacks(sessionEndFallback)
-        }
         updateWakeLock(new)
         getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(new))
         if (new is ReceiverState.Mirroring && old !is ReceiverState.Mirroring) launchActivity(MirrorActivity::class.java)
@@ -199,27 +203,33 @@ class ReceiverService : Service() {
      * Main thread. Idempotent while an end is pending.
      */
     fun endSession() {
+        if (destroyed) return
         val from = stateFlow.value
         if (from !is ReceiverState.Mirroring && from !is ReceiverState.Casting) return
-        if (endingFrom != null) return
-        endingFrom = from
+        if (endPending()) return
+        synchronized(stateFlow) { endBaseline = sessionEvents; ending = true }
         Log.i(TAG, "endSession from $from")
         nativeExecutor.execute { server.disconnect() }
+        main.removeCallbacks(sessionEndFallback)
         main.postDelayed(sessionEndFallback, sessionEndTimeoutMs)
     }
 
-    private var endingFrom: ReceiverState? = null
+    // An end is pending until any session event (close, new stream, ...) is dispatched after it was
+    // requested. Counting events, not comparing states, also covers a new session equal to the old one.
+    private var sessionEvents = 0
+    private var endBaseline = 0
+    private var ending = false
+
+    private fun endPending(): Boolean = synchronized(stateFlow) { ending && sessionEvents == endBaseline }
+
     private val sessionEndFallback = Runnable {
-        val from = endingFrom ?: return@Runnable
-        endingFrom = null
-        if (stateFlow.value == from) {
-            Log.w(TAG, "no onConnectionClosed after endSession; going Ready locally")
-            video.reset()
-            audio.release()
-            cast?.stop()
-            pictureSize = null
-            dispatch(ReceiverEvent.Closed(0))
-        }
+        if (!endPending()) return@Runnable
+        Log.w(TAG, "no onConnectionClosed after endSession; going Ready locally")
+        video.reset()
+        audio.release()
+        cast?.stop()
+        pictureSize = null
+        dispatch(ReceiverEvent.Closed(0))
     }
 
     /** Called on the main thread (immediately with the current state). Activities finish themselves from it. */
@@ -256,6 +266,7 @@ class ReceiverService : Service() {
 
     /** Main thread. Debounced so a burst of network callbacks causes one stop+start. */
     private fun scheduleRestart() {
+        startGeneration++
         main.removeCallbacks(restartRunnable)
         main.removeCallbacks(retryRunnable)
         main.postDelayed(restartRunnable, restartDebounceMs)
@@ -263,6 +274,8 @@ class ReceiverService : Service() {
 
     /** Re-announce on the (possibly new) network so mdnsd re-samples the IPv4 address. */
     private fun restartNative() {
+        if (destroyed) return
+        val generation = ++startGeneration
         main.removeCallbacks(retryRunnable)
         dispatch(ReceiverEvent.Stopped)
         resetMedia()
@@ -275,13 +288,13 @@ class ReceiverService : Service() {
             server.stop()
             val ok = server.start(name, mac, keyPath, true, listener)
             Log.i(TAG, "native start ok=$ok")
-            if (ok) dispatch(ReceiverEvent.Started) else main.post { scheduleStartRetry() }
+            if (ok) dispatch(ReceiverEvent.Started) else main.post { if (generation == startGeneration) scheduleStartRetry() }
         }
     }
 
     /** Main thread. A failed start (e.g. port still held after a rapid stop) is retried a few times. */
     private fun scheduleStartRetry() {
-        if (currentNetwork == null) return // network gone: the next onAvailable restarts
+        if (destroyed || currentNetwork == null) return // network gone: the next onAvailable restarts
         if (startAttempt >= MAX_START_RETRIES) {
             Log.e(TAG, "native start failed; giving up after $startAttempt retries")
             return

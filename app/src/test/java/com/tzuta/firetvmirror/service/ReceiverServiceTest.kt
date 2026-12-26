@@ -9,9 +9,11 @@ import android.net.LinkAddress
 import android.net.LinkProperties
 import android.net.Network
 import android.os.Looper
+import android.view.KeyEvent
 import androidx.test.core.app.ApplicationProvider
 import com.tzuta.firetvmirror.nativebridge.AirPlayNative
 import com.tzuta.firetvmirror.settings.AppSettings
+import com.tzuta.firetvmirror.ui.CastActivity
 import com.tzuta.firetvmirror.ui.IdleActivity
 import com.tzuta.firetvmirror.ui.MirrorActivity
 import java.net.InetAddress
@@ -37,6 +39,9 @@ class FakeNativeServer : NativeServer {
     val calls = mutableListOf<String>()
     var startResult = true
     var listener: AirPlayNative.Listener? = null
+
+    /** Runs inside [start] (once), before it returns, to simulate races. */
+    var onStart: (() -> Unit)? = null
     val disconnects get() = calls.count { it == "disconnect" }
     val starts get() = calls.count { it.startsWith("start:") }
     val stops get() = calls.count { it == "stop" }
@@ -44,7 +49,9 @@ class FakeNativeServer : NativeServer {
     override fun start(name: String, macAddress: String, keyFilePath: String, hlsEnabled: Boolean, listener: AirPlayNative.Listener): Boolean {
         calls += "start:$name"
         this.listener = listener
-        return startResult
+        val result = startResult
+        onStart?.let { onStart = null; it() }
+        return result
     }
 
     override fun stop() { calls += "stop" }
@@ -219,7 +226,7 @@ class ReceiverServiceTest {
         val activity = Robolectric.buildActivity(MirrorActivity::class.java)
         activity.create().start().resume()
         idle()
-        activity.configurationChange()
+        rotate(activity)
         idle()
 
         assertEquals(0, fake.disconnects)
@@ -262,6 +269,102 @@ class ReceiverServiceTest {
         idle()
         advance(5000)
         assertEquals(ReceiverState.Mirroring(1920, 1080), service.state.value)
+    }
+
+    @Test
+    fun endSessionFallbackDoesNotKillSameSizeReconnect() {
+        ready()
+        enterMirroring()
+        service.endSession()
+        // Close and an identical-size new stream both land before the main thread runs the first state change.
+        nativeListener.onConnectionClosed(0)
+        nativeListener.onVideoFormat(1280, 720)
+        idle()
+        advance(5000)
+        assertEquals(ReceiverState.Mirroring(1280, 720), service.state.value)
+    }
+
+    @Test
+    fun endSessionFallbackDoesNotKillSameUrlRecast() {
+        ready()
+        enterCasting("http://localhost/a.m3u8")
+        service.endSession()
+        nativeListener.onConnectionClosed(0)
+        nativeListener.onHlsPlay("http://localhost/a.m3u8", 0f)
+        idle()
+        advance(5000)
+        assertEquals(ReceiverState.Casting("http://localhost/a.m3u8"), service.state.value)
+    }
+
+    @Test
+    fun failedStartAfterDestroyDoesNotRetry() {
+        fake.startResult = false
+        // The start is already running on the native thread when the service is destroyed.
+        fake.onStart = { controller.destroy() }
+        callback().onAvailable(network)
+        advance(1500)
+        advance(10000)
+        assertEquals(1, fake.starts)
+        controller = Robolectric.buildService(ReceiverService::class.java).create() // for tearDown
+    }
+
+    @Test
+    fun staleStartFailureDoesNotDuplicateRestart() {
+        ReceiverService.startRetryDelayMs = 500L // shorter than the debounce, so a stale retry would fire first
+        fake.startResult = false
+        fake.onStart = {
+            fake.startResult = true
+            // A network event is queued ahead of the failure report of this very start.
+            callback().onAvailable(network)
+        }
+        callback().onAvailable(network)
+        advance(1500) // first start fails; its failure report runs after the queued restart request
+        advance(5000)
+        assertEquals(2, fake.starts)
+        assertEquals(ReceiverState.Ready, service.state.value)
+    }
+
+    /** A real orientation change: a bare configurationChange() may be a no-op in Robolectric. */
+    private fun rotate(activity: org.robolectric.android.controller.ActivityController<*>) {
+        val config = android.content.res.Configuration(context.resources.configuration)
+        config.orientation = if (config.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
+            android.content.res.Configuration.ORIENTATION_PORTRAIT else android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        activity.configurationChange(config)
+    }
+
+    private fun castActivity(): org.robolectric.android.controller.ActivityController<CastActivity> {
+        ready()
+        bindForActivities()
+        enterCasting()
+        return Robolectric.buildActivity(CastActivity::class.java).create().start().resume().also { idle() }
+    }
+
+    @Test
+    fun leavingCastActivityEndsSessionOnce() {
+        val activity = castActivity()
+        activity.pause().stop().destroy()
+        idle()
+        assertEquals(1, fake.disconnects)
+        assertEquals(0, fake.stops)
+    }
+
+    @Test
+    fun backInCastActivityEndsSessionOnce() {
+        val activity = castActivity()
+        activity.get().onKeyDown(KeyEvent.KEYCODE_BACK, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
+        activity.pause().stop().destroy()
+        idle()
+        assertEquals(1, fake.disconnects)
+    }
+
+    @Test
+    fun castActivityConfigurationChangeKeepsCastAndSession() {
+        val activity = castActivity()
+        assertTrue("cast active", service.castActive)
+        rotate(activity)
+        idle()
+        assertEquals(0, fake.disconnects)
+        assertTrue("cast still active", service.castActive)
     }
 
     @Test

@@ -42,9 +42,12 @@ class CastActivity : AppCompatActivity() {
         binding.service?.let {
             it.removeStateListener(stateListener)
             playerView.player = null
-            it.castEndLocally()
-            // Not on rotation, and not when a mirror stream has already taken over.
-            if (!isChangingConfigurations && it.state.value is ReceiverState.Casting) it.endSession()
+            // Not on rotation: the activity is recreated and re-attaches to the same playback.
+            if (!isChangingConfigurations) {
+                it.castEndLocally()
+                // Not when a mirror stream has already taken over.
+                if (it.state.value is ReceiverState.Casting) it.endSession()
+            }
         }
         binding.unbind()
         super.onStop()
