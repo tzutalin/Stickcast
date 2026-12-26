@@ -6,25 +6,29 @@ import android.os.Bundle
 import android.util.Log
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
+import android.view.WindowManager
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.tzuta.firetvmirror.R
 import com.tzuta.firetvmirror.nativebridge.AirPlayNative
 import com.tzuta.firetvmirror.nativebridge.DeviceIdentity
 import com.tzuta.firetvmirror.spike.SpikeVideoDecoder
+import java.util.concurrent.Executors
 
 /** Phase-0 spike screen (temporary): AirPlay receiver feeding a raw MediaCodec. */
 class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var status: TextView
     private var multicastLock: WifiManager.MulticastLock? = null
-    private var decoder: SpikeVideoDecoder? = null
-    private var started = false
+    private val decoder = SpikeVideoDecoder()
+    private val nativeExecutor = Executors.newSingleThreadExecutor()
 
     // Log each callback type once.
     private val logged = HashSet<String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_idle)
         status = findViewById(R.id.spike_status)
         findViewById<SurfaceView>(R.id.spike_surface).holder.addCallback(this)
@@ -37,10 +41,7 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onStop() {
         super.onStop()
-        if (started) {
-            started = false
-            Thread { AirPlayNative.stop() }.start()
-        }
+        nativeExecutor.execute { AirPlayNative.stop() } // serialized with start
         multicastLock?.takeIf { it.isHeld }?.release()
         multicastLock = null
     }
@@ -52,11 +53,17 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             acquire()
         }
         val prefs = getSharedPreferences("spike", Context.MODE_PRIVATE)
+        val mac = DeviceIdentity.macAddress(prefs)
+        val keyPath = DeviceIdentity.keyFile(this).absolutePath
+        nativeExecutor.execute { startNative(mac, keyPath) }
+    }
+
+    private fun startNative(mac: String, keyPath: String) {
         val ok = try {
             AirPlayNative.start(
                 name = "TV Mirror Receiver",
-                macAddress = DeviceIdentity.macAddress(prefs),
-                keyFilePath = DeviceIdentity.keyFile(this).absolutePath,
+                macAddress = mac,
+                keyFilePath = keyPath,
                 hlsEnabled = false,
                 listener = listener,
             )
@@ -64,7 +71,6 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             Log.e(TAG, "native library unavailable", e)
             false
         }
-        started = ok
         setStatus(if (ok) "Ready \u2014 select 'TV Mirror Receiver' in Screen Mirroring" else "Failed to start")
     }
 
@@ -74,15 +80,23 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         if (synchronized(logged) { logged.add(key) }) Log.i(TAG, msg)
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        decoder = SpikeVideoDecoder(holder.surface)
-    }
+    override fun surfaceCreated(holder: SurfaceHolder) = decoder.setSurface(holder.surface)
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        decoder?.release()
-        decoder = null
+    // Blocks until the codec is released, so the Surface is not used after return.
+    override fun surfaceDestroyed(holder: SurfaceHolder) = decoder.setSurface(null)
+
+    override fun onDestroy() {
+        super.onDestroy()
+        decoder.release()
+        nativeExecutor.shutdown()
+    }
+
+    private fun showOverlay(visible: Boolean) = runOnUiThread {
+        val v = if (visible) View.VISIBLE else View.GONE
+        status.visibility = v
+        findViewById<View>(R.id.idle_title).visibility = v
     }
 
     // Callbacks arrive on native threads: never call stop()/isRunning() here.
@@ -90,26 +104,28 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         override fun onConnectionOpened() {
             logOnce("open", "onConnectionOpened")
             setStatus("Connected")
+            showOverlay(false)
         }
 
         override fun onConnectionClosed(reason: Int) {
             Log.i(TAG, "onConnectionClosed reason=$reason")
-            decoder?.reset()
+            decoder.reset()
+            showOverlay(true)
             setStatus("Ready \u2014 select 'TV Mirror Receiver' in Screen Mirroring")
         }
 
         override fun onVideoFormat(width: Int, height: Int) {
             logOnce("vfmt", "onVideoFormat ${width}x$height")
-            decoder?.onFormat(width, height)
+            decoder.onFormat(width, height)
         }
 
         override fun onVideoData(data: ByteArray, ptsUs: Long) {
-            decoder?.onData(data, ptsUs)
+            decoder.onData(data, ptsUs)
         }
 
         override fun onVideoReset(type: Int) {
             Log.i(TAG, "onVideoReset type=$type")
-            decoder?.reset()
+            decoder.reset()
         }
 
         override fun onAudioFormat(ct: Int, samplesPerFrame: Int) {

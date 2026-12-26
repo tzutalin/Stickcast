@@ -6,73 +6,144 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
-/** Throwaway Phase-0 H.264 decoder: raw MediaCodec rendering straight to a Surface. */
-class SpikeVideoDecoder(private val surface: Surface) {
+/**
+ * Throwaway Phase-0 H.264 decoder: raw MediaCodec rendering straight to a Surface.
+ * Independent of the surface lifetime: SPS+PPS is cached so the codec can (re)start
+ * whenever a surface and parameters are both available.
+ */
+class SpikeVideoDecoder {
     private val thread = HandlerThread("spike-video").apply { start() }
     private val handler = Handler(thread.looper)
 
+    @Volatile private var surface: Surface? = null
+
     // Touched only on [handler]'s thread.
     private var codec: MediaCodec? = null
-    private var width = 1920
-    private var height = 1080
+    @Volatile private var width = 1920
+    @Volatile private var height = 1080
+    private var lastParams: ByteArray? = null
     private var loggedSps = false
     private var frames = 0
     private var lastFpsLogMs = 0L
 
-    fun onFormat(w: Int, h: Int) = handler.post {
-        Log.i(TAG, "video format ${w}x$h (was ${width}x$height)")
-        if (w != width || h != height) {
-            width = w
-            height = h
-            releaseCodec() // reconfigure on next SPS
+    private val drainTask = object : Runnable {
+        override fun run() {
+            val c = codec ?: return
+            try {
+                drainOutput(c)
+            } catch (e: Exception) {
+                Log.e(TAG, "drain error", e)
+                releaseCodec()
+                tryStart()
+                return
+            }
+            handler.postDelayed(this, DRAIN_INTERVAL_MS)
         }
     }
 
-    fun onData(data: ByteArray, ptsUs: Long) = handler.post { decode(data, ptsUs) }
+    /** Sets the render surface; null releases the codec and blocks (up to 1 s) until done. */
+    fun setSurface(s: Surface?) {
+        surface = s
+        val latch = CountDownLatch(1)
+        handler.post {
+            if (s == null) releaseCodec() else tryStart()
+            latch.countDown()
+        }
+        if (s == null && !latch.await(1, TimeUnit.SECONDS)) Log.w(TAG, "codec release timed out")
+    }
 
-    fun reset() = handler.post { releaseCodec() }
+    fun onFormat(w: Int, h: Int) {
+        handler.post {
+            Log.i(TAG, "video format ${w}x$h (was ${width}x$height)")
+            if (w != width || h != height) {
+                width = w
+                height = h
+                lastParams = null
+                releaseCodec() // reconfigure on next SPS
+            }
+        }
+    }
+
+    fun onData(data: ByteArray, ptsUs: Long) {
+        handler.post { decode(data, ptsUs) }
+    }
+
+    /** Connection closed / video reset: drop codec and cached parameters. */
+    fun reset() {
+        handler.post {
+            lastParams = null
+            releaseCodec()
+        }
+    }
 
     fun release() {
+        surface = null
         handler.post {
+            lastParams = null
             releaseCodec()
             thread.quitSafely()
         }
     }
 
     private fun decode(data: ByteArray, ptsUs: Long) {
-        if (codec == null) {
-            if (!hasSpsAndPps(data)) return
+        val isParams = hasSpsAndPps(data)
+        if (isParams) {
+            lastParams = data.copyOf()
             if (!loggedSps) {
                 loggedSps = true
                 Log.i(TAG, "first SPS buffer (${data.size} B) head64: " +
                     data.take(64).joinToString("") { "%02x".format(it) })
             }
-            try {
-                codec = MediaCodec.createDecoderByType(MIME).apply {
-                    configure(MediaFormat.createVideoFormat(MIME, width, height), surface, null, 0)
-                    start()
-                }
-                Log.i(TAG, "codec started ${width}x$height")
-            } catch (e: Exception) {
-                Log.e(TAG, "codec start failed", e)
-                releaseCodec()
-                return
-            }
         }
+        if (codec == null) {
+            tryStart(ptsUs)
+            return // tryStart queued lastParams (this buffer, if it carried them)
+        }
+        queue(data, ptsUs)
+    }
+
+    /** Starts the codec if possible and queues the cached SPS+PPS first. */
+    private fun tryStart(ptsUs: Long = 0) {
+        val s = surface
+        val params = lastParams
+        if (codec != null || s == null || !s.isValid || params == null) return
+        try {
+            val format = MediaFormat.createVideoFormat(MIME, width, height)
+                .apply { setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_INPUT_SIZE) }
+            codec = MediaCodec.createDecoderByType(MIME).apply {
+                configure(format, s, null, 0)
+                start()
+            }
+            Log.i(TAG, "codec started ${width}x$height")
+            handler.postDelayed(drainTask, DRAIN_INTERVAL_MS)
+            queue(params, ptsUs)
+        } catch (e: Exception) {
+            Log.e(TAG, "codec start failed", e)
+            releaseCodec()
+        }
+    }
+
+    private fun queue(data: ByteArray, ptsUs: Long) {
         val c = codec ?: return
         try {
             val inIdx = c.dequeueInputBuffer(10_000)
-            if (inIdx >= 0) {
-                val buf = c.getInputBuffer(inIdx)!!
-                buf.clear()
-                buf.put(data)
-                c.queueInputBuffer(inIdx, 0, data.size, ptsUs, 0)
+            if (inIdx < 0) return // drop
+            val buf = c.getInputBuffer(inIdx)!!
+            buf.clear()
+            if (data.size > buf.capacity()) {
+                Log.e(TAG, "input overflow: ${data.size} B > capacity ${buf.capacity()}; dropping")
+                c.queueInputBuffer(inIdx, 0, 0, ptsUs, 0)
+                return
             }
-            drainOutput(c)
+            buf.put(data)
+            c.queueInputBuffer(inIdx, 0, data.size, ptsUs, 0)
         } catch (e: Exception) {
-            Log.e(TAG, "decode error", e)
+            Log.e(TAG, "decode error; restarting from cached SPS", e)
             releaseCodec()
+            tryStart(ptsUs)
         }
     }
 
@@ -104,6 +175,7 @@ class SpikeVideoDecoder(private val surface: Surface) {
     }
 
     private fun releaseCodec() {
+        handler.removeCallbacks(drainTask)
         codec?.let {
             try { it.stop() } catch (_: Exception) {}
             it.release()
@@ -116,6 +188,8 @@ class SpikeVideoDecoder(private val surface: Surface) {
     companion object {
         private const val TAG = "Spike"
         private const val MIME = "video/avc"
+        private const val MAX_INPUT_SIZE = 1_048_576
+        private const val DRAIN_INTERVAL_MS = 5L
 
         /** True if the Annex-B buffer holds both an SPS (type 7) and a PPS (type 8) NAL. */
         fun hasSpsAndPps(d: ByteArray): Boolean {
