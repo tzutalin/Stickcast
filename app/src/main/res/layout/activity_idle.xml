@@ -4,12 +4,27 @@
     android:layout_height="match_parent"
     android:background="@color/background_dark">
 
+    <SurfaceView
+        android:id="@+id/spike_surface"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
     <TextView
         android:id="@+id/idle_title"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="center"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="24dp"
         android:text="@string/app_name"
         android:textColor="@color/text_primary"
         android:textSize="36sp" />
+
+    <TextView
+        android:id="@+id/spike_status"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="24dp"
+        android:textColor="@color/text_primary"
+        android:textSize="24sp" />
 </FrameLayout>
