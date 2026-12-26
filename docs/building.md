@@ -1,0 +1,3 @@
+# Building
+
+Before the first Gradle build, run `scripts/build_deps.sh` once. It downloads OpenSSL 3.5.10 (LTS) and libplist 2.9.0, verifies their pinned SHA-256 hashes, and cross-compiles static `libcrypto.a` and `libplist-2.0.a` with the Android NDK (API 25) for `armeabi-v7a` and `arm64-v8a`. The results go to `app/src/main/cpp/third_party/<abi>/{lib,include}` (git-ignored) and are linked by the native AirPlay library. The script is idempotent and skips outputs that already exist; pass `--force` to rebuild. It needs the NDK at `$ANDROID_NDK_HOME` (default `~/Library/Android/sdk/ndk/28.2.13676358`), plus `curl`, `perl` and `make`.
