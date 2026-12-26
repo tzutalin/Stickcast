@@ -4,6 +4,7 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import java.util.concurrent.CountDownLatch
@@ -29,6 +30,9 @@ class SpikeVideoDecoder {
     private var frames = 0
     private var lastFpsLogMs = 0L
 
+    private var lastFailureMs = -MIN_RESTART_INTERVAL_MS
+    private val retryTask = Runnable { tryStart() }
+
     private val drainTask = object : Runnable {
         override fun run() {
             val c = codec ?: return
@@ -36,8 +40,7 @@ class SpikeVideoDecoder {
                 drainOutput(c)
             } catch (e: Exception) {
                 Log.e(TAG, "drain error", e)
-                releaseCodec()
-                tryStart()
+                fail()
                 return
             }
             handler.postDelayed(this, DRAIN_INTERVAL_MS)
@@ -48,11 +51,16 @@ class SpikeVideoDecoder {
     fun setSurface(s: Surface?) {
         surface = s
         val latch = CountDownLatch(1)
-        handler.post {
-            if (s == null) releaseCodec() else tryStart()
+        val posted = handler.post {
+            if (s == null) {
+                handler.removeCallbacks(retryTask)
+                releaseCodec()
+            } else {
+                tryStart()
+            }
             latch.countDown()
         }
-        if (s == null && !latch.await(1, TimeUnit.SECONDS)) Log.w(TAG, "codec release timed out")
+        if (s == null && posted && !latch.await(1, TimeUnit.SECONDS)) Log.w(TAG, "codec release timed out")
     }
 
     fun onFormat(w: Int, h: Int) {
@@ -74,6 +82,7 @@ class SpikeVideoDecoder {
     /** Connection closed / video reset: drop codec and cached parameters. */
     fun reset() {
         handler.post {
+            handler.removeCallbacks(retryTask)
             lastParams = null
             releaseCodec()
         }
@@ -110,6 +119,7 @@ class SpikeVideoDecoder {
         val s = surface
         val params = lastParams
         if (codec != null || s == null || !s.isValid || params == null) return
+        if (SystemClock.elapsedRealtime() - lastFailureMs < MIN_RESTART_INTERVAL_MS) return
         try {
             val format = MediaFormat.createVideoFormat(MIME, width, height)
                 .apply { setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_INPUT_SIZE) }
@@ -122,8 +132,16 @@ class SpikeVideoDecoder {
             queue(params, ptsUs)
         } catch (e: Exception) {
             Log.e(TAG, "codec start failed", e)
-            releaseCodec()
+            fail()
         }
+    }
+
+    /** Releases the codec and schedules one retry after the backoff; never retries inline. */
+    private fun fail() {
+        releaseCodec()
+        lastFailureMs = SystemClock.elapsedRealtime()
+        handler.removeCallbacks(retryTask)
+        handler.postDelayed(retryTask, MIN_RESTART_INTERVAL_MS)
     }
 
     private fun queue(data: ByteArray, ptsUs: Long) {
@@ -142,8 +160,7 @@ class SpikeVideoDecoder {
             c.queueInputBuffer(inIdx, 0, data.size, ptsUs, 0)
         } catch (e: Exception) {
             Log.e(TAG, "decode error; restarting from cached SPS", e)
-            releaseCodec()
-            tryStart(ptsUs)
+            fail()
         }
     }
 
@@ -190,6 +207,7 @@ class SpikeVideoDecoder {
         private const val MIME = "video/avc"
         private const val MAX_INPUT_SIZE = 1_048_576
         private const val DRAIN_INTERVAL_MS = 5L
+        private const val MIN_RESTART_INTERVAL_MS = 500L
 
         /** True if the Annex-B buffer holds both an SPS (type 7) and a PPS (type 8) NAL. */
         fun hasSpsAndPps(d: ByteArray): Boolean {
