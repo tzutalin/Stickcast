@@ -92,6 +92,8 @@ class VideoRenderer(
     private var drainFuture: Future<*>? = null
     private var retryFuture: Future<*>? = null
     private val pending = AtomicInteger()
+    // Set by queue() callers when a buffer was dropped for backpressure; consumed on the renderer thread.
+    private val droppedSinceDecode = AtomicBoolean(false)
     private var droppedForBackpressure = 0
 
     /** Sets the render surface; null releases the codec and blocks (up to 1 s) until done. */
@@ -124,6 +126,7 @@ class VideoRenderer(
         if (!critical && pending.get() > maxPendingBuffers) {
             // Racy counter by design: an approximate bound is all that is needed.
             if (++droppedForBackpressure % 30 == 1) Log.w(TAG, "backpressure: dropped $droppedForBackpressure non-IDR buffers so far")
+            droppedSinceDecode.set(true) // a P-frame is missing from the GOP: later ones would smear
             return
         }
         pending.incrementAndGet()
@@ -145,13 +148,18 @@ class VideoRenderer(
             pps = null
             lastIdr = null
             needsIdr = false
+            droppedSinceDecode.set(false)
             lastReported = null
             consecutiveFailures = 0
             releaseCodec()
         }
     }
 
-    /** Idempotent and non-blocking: the renderer thread releases the codec and exits. */
+    /**
+     * Idempotent and non-blocking: the renderer thread releases the codec and exits. The release is
+     * therefore asynchronous: the Stick HD has a single hardware decoder, so a replacement renderer's
+     * codec creation can race this release and fail; the capped-backoff retry absorbs that.
+     */
     fun release() {
         if (!released.compareAndSet(false, true)) return
         surface = null
@@ -216,6 +224,8 @@ class VideoRenderer(
         val selfContainedIdr = hasIdr && newSps != null && newPps != null
 
         var started = false
+        // Any SPS byte difference tears the codec down, even with unchanged dimensions; accepted because
+        // UxPlay resends byte-identical SPS between real changes.
         if (newSps != null && !newSps.contentEquals(sps)) {
             sps = newSps
             pps = newPps ?: pps
@@ -225,6 +235,12 @@ class VideoRenderer(
         } else if (newPps != null) {
             pps = newPps
         }
+        if (hasIdr && sps != null) {
+            // Cache even while no codec runs (backoff / no surface) so the eventual start can replay it.
+            lastIdr = data
+            lastIdrHasParams = newSps != null && newPps != null
+        }
+        if (droppedSinceDecode.getAndSet(false) && !needsIdr) setNeedsIdr(true)
         if (codec == null) {
             // An IDR in hand makes the cached one redundant; one carrying its own SPS+PPS needs no extra feed.
             tryStart(feedParams = !selfContainedIdr, replayIdr = !hasIdr)
@@ -305,6 +321,7 @@ class VideoRenderer(
             val handle = codecFactory(format, s)
             codec = handle
             codecStartMs = clock()
+            if (needsIdr) needsIdrSinceMs = codecStartMs // the IDR wait only starts counting once a codec can decode
             drainFuture = executor.scheduleWithFixedDelay(::drain, DRAIN_INTERVAL_MS, DRAIN_INTERVAL_MS, TimeUnit.MILLISECONDS)
             Log.i(TAG, "codec started ${configuredWidth}x$configuredHeight")
             val replay = if (replayIdr) lastIdr else null
@@ -313,8 +330,7 @@ class VideoRenderer(
             }
             if (replay != null) {
                 Log.i(TAG, "replaying cached IDR (${replay.size} B)")
-                handle.queueInput(replay, 0)
-                needsIdr = false
+                if (handle.queueInput(replay, 0)) needsIdr = false
             }
         } catch (e: Exception) {
             Log.e(TAG, "codec start failed", e)

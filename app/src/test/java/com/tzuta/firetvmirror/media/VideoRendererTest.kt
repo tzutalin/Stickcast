@@ -31,11 +31,13 @@ class VideoRendererTest {
         val queuedTypes = CopyOnWriteArrayList<List<Int>>()
         @Volatile var released = false
         @Volatile var failQueue = false
+        @Volatile var rejectQueue = false
         val releaseCalls = AtomicInteger()
         @Volatile var gate: java.util.concurrent.CountDownLatch? = null
         override fun queueInput(data: ByteArray, ptsUs: Long): Boolean {
             gate?.await(5, java.util.concurrent.TimeUnit.SECONDS)
             if (failQueue) throw IllegalStateException("boom")
+            if (rejectQueue) return false
             queuedTypes.add(H264.splitAnnexB(data).map { H264.nalType(it) })
             return true
         }
@@ -45,6 +47,7 @@ class VideoRendererTest {
 
     private val handles = CopyOnWriteArrayList<FakeHandle>()
     private var failNextQueue = false
+    private var rejectNextQueue = false
     private var factoryGate: java.util.concurrent.CountDownLatch? = null
     private var now = 0L
     private val sizes = CopyOnWriteArrayList<Pair<Int, Int>>()
@@ -53,18 +56,20 @@ class VideoRendererTest {
 
     private fun newRenderer(
         waitForIdr: Boolean = true,
+        waitForIdrOnRestart: Boolean = false,
         interval: Long = 60_000,
         maxPending: Int = 30,
         clk: () -> Long = { now },
     ) = VideoRenderer(
         codecFactory = { f, _ ->
             FakeHandle(f.getInteger(MediaFormat.KEY_WIDTH), f.getInteger(MediaFormat.KEY_HEIGHT))
-                .also { it.gate = factoryGate; if (failNextQueue) { it.failQueue = true; failNextQueue = false }; handles.add(it) }
+                .also { it.gate = factoryGate; if (failNextQueue) { it.failQueue = true; failNextQueue = false }; if (rejectNextQueue) { it.rejectQueue = true; rejectNextQueue = false }; handles.add(it) }
         },
         onPictureSize = { w, h -> sizes.add(w to h) },
         clock = clk,
         restartIntervalMs = interval, // default never fires on its own; tests advance [now] and send data
         waitForIdrAfterConfigure = waitForIdr,
+        waitForIdrOnRestart = waitForIdrOnRestart,
         maxPendingBuffers = maxPending,
     )
 
@@ -276,7 +281,67 @@ class VideoRendererTest {
         val types = handles[0].queuedTypes.toList()
         assertEquals(3, types.count { it == listOf(5) })
         val ps = types.count { it == listOf(1) }
-        assertTrue("some P frames kept ($ps)", ps in 1..9)
+        assertEquals("P frames after a drop wait for the next IDR", 0, ps)
+    }
+
+    @Test
+    fun backpressureDropResumesAtNextIdr() {
+        factoryGate = java.util.concurrent.CountDownLatch(1)
+        swap(newRenderer(waitForIdr = false, maxPending = 5))
+        renderer.queue(annexB(sps1080, pps), 0)
+        repeat(10) { renderer.queue(annexB(pFrame), it + 1L) }
+        factoryGate!!.countDown()
+        settle()
+        renderer.queue(annexB(pFrame), 20) // mid-GOP after a drop: skipped
+        renderer.queue(annexB(idr), 21)
+        renderer.queue(annexB(pFrame), 22)
+        settle()
+        assertEquals(listOf(listOf(7, 8), listOf(5), listOf(1)), handles[0].queuedTypes.toList())
+    }
+
+    @Test
+    fun idrWaitCeilingStartsWhenCodecStarts() {
+        renderer.setSurface(null)
+        renderer.queue(annexB(sps1080, pps), 0) // reconfigure stamps the wait, but no codec can start
+        settle()
+        now += 5_000
+        renderer.setSurface(surface)
+        renderer.queue(annexB(pFrame), 1) // ceiling counts from codec start, not from the SPS
+        settle()
+        assertEquals(listOf(listOf(7, 8)), handles[0].queuedTypes.toList())
+    }
+
+    @Test
+    fun idrArrivingWithoutCodecIsCachedAndReplayedOnStart() {
+        renderer.setSurface(null)
+        renderer.queue(annexB(sps1080, pps), 0)
+        renderer.queue(annexB(idr), 1)
+        settle()
+        assertEquals(0, handles.size)
+        renderer.setSurface(surface)
+        renderer.queue(annexB(pFrame), 2)
+        settle()
+        assertEquals(listOf(listOf(7, 8), listOf(5), listOf(1)), handles[0].queuedTypes.toList())
+    }
+
+    @Test
+    fun failedIdrReplayKeepsWaitingForIdr() {
+        swap(newRenderer(waitForIdrOnRestart = true))
+        renderer.queue(annexB(sps1080, pps, idr), 0)
+        settle()
+        handles[0].failQueue = true
+        renderer.queue(annexB(pFrame), 1) // codec error -> restart wait
+        settle()
+        rejectNextQueue = true
+        now += 60_000
+        renderer.queue(annexB(pFrame), 2) // restart; replay rejected by the codec
+        settle()
+        assertEquals(2, handles.size)
+        assertTrue(handles[1].queuedTypes.isEmpty())
+        handles[1].rejectQueue = false
+        renderer.queue(annexB(idr), 3)
+        settle()
+        assertEquals(listOf(listOf(5)), handles[1].queuedTypes.toList())
     }
 
     @Test
