@@ -6,19 +6,19 @@ plugins {
 }
 
 // Release signing: repo-root keystore.properties (gitignored), else the file named by
-// FIRETVMIRROR_KEYSTORE_PROPS. With neither, release builds stay unsigned.
+// STICKCAST_KEYSTORE_PROPS. With neither, release builds stay unsigned.
 val keystoreProps: Properties? =
     (rootProject.file("keystore.properties").takeIf { it.isFile }
-        ?: System.getenv("FIRETVMIRROR_KEYSTORE_PROPS")?.let(::File)?.takeIf { it.isFile })
+        ?: System.getenv("STICKCAST_KEYSTORE_PROPS")?.let(::File)?.takeIf { it.isFile })
         ?.let { f -> Properties().also { p -> f.inputStream().use(p::load) } }
 
 android {
-    namespace = "com.tzuta.firetvmirror"
+    namespace = "com.tzuta.stickcast"
     compileSdk = 36
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        applicationId = "com.tzuta.firetvmirror"
+        applicationId = "com.tzuta.stickcast"
         minSdk = 25
         targetSdk = 34
         versionCode = 1

@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "fireTvAirCast"
+rootProject.name = "Stickcast"
 include(":app")

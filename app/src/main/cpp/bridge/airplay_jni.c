@@ -1,6 +1,6 @@
 /*
  * JNI bridge between UxPlay's protocol core (lib/raop, lib/dnssd with the internal
- * mdnsd backend) and com.tzuta.firetvmirror.nativebridge.AirPlayNative.
+ * mdnsd backend) and com.tzuta.stickcast.nativebridge.AirPlayNative.
  *
  * Startup mirrors UxPlay's uxplay.cpp (main -> start_dnssd -> start_raop_server ->
  * raop_set_lang -> register_dnssd). UxPlay calls every callback on its own native
@@ -35,7 +35,7 @@
 #define EXPORT __attribute__((visibility("default")))
 #define UNUSED(x) (void) (x)
 
-#define LISTENER_CLASS "com/tzuta/firetvmirror/nativebridge/AirPlayNative$Listener"
+#define LISTENER_CLASS "com/tzuta/stickcast/nativebridge/AirPlayNative$Listener"
 #define HW_ADDR_LEN 6
 #define NS_PER_US 1000ULL
 
@@ -650,7 +650,7 @@ EXPORT JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
 }
 
 EXPORT JNIEXPORT jboolean JNICALL
-Java_com_tzuta_firetvmirror_nativebridge_AirPlayNative_start(JNIEnv *env, jobject thiz, jstring jname,
+Java_com_tzuta_stickcast_nativebridge_AirPlayNative_start(JNIEnv *env, jobject thiz, jstring jname,
                                                               jstring jmac, jstring jkeyfile,
                                                               jboolean jhls, jobject listener) {
     UNUSED(thiz);
@@ -800,7 +800,7 @@ out:
 }
 
 EXPORT JNIEXPORT void JNICALL
-Java_com_tzuta_firetvmirror_nativebridge_AirPlayNative_stop(JNIEnv *env, jobject thiz) {
+Java_com_tzuta_stickcast_nativebridge_AirPlayNative_stop(JNIEnv *env, jobject thiz) {
     UNUSED(thiz);
     pthread_mutex_lock(&g_lifecycle_lock);
     if (g_raop || g_dnssd) {
@@ -813,7 +813,7 @@ Java_com_tzuta_firetvmirror_nativebridge_AirPlayNative_stop(JNIEnv *env, jobject
 /* Drops every connected sender (marks all known connections pending_remove, the same call UxPlay's NOHOLD
  * path makes). The server and mDNS stay up; conn_destroy then reports onConnectionClosed. */
 EXPORT JNIEXPORT void JNICALL
-Java_com_tzuta_firetvmirror_nativebridge_AirPlayNative_disconnectClients(JNIEnv *env, jobject thiz) {
+Java_com_tzuta_stickcast_nativebridge_AirPlayNative_disconnectClients(JNIEnv *env, jobject thiz) {
     UNUSED(env); UNUSED(thiz);
     pthread_mutex_lock(&g_lifecycle_lock);
     if (g_raop) {
@@ -824,7 +824,7 @@ Java_com_tzuta_firetvmirror_nativebridge_AirPlayNative_disconnectClients(JNIEnv 
 }
 
 EXPORT JNIEXPORT jboolean JNICALL
-Java_com_tzuta_firetvmirror_nativebridge_AirPlayNative_isRunning(JNIEnv *env, jobject thiz) {
+Java_com_tzuta_stickcast_nativebridge_AirPlayNative_isRunning(JNIEnv *env, jobject thiz) {
     UNUSED(env); UNUSED(thiz);
     pthread_mutex_lock(&g_lifecycle_lock);
     bool running = g_raop && raop_is_running(g_raop);
