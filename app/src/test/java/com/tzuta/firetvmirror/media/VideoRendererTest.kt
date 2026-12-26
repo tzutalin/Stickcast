@@ -32,7 +32,9 @@ class VideoRendererTest {
         @Volatile var released = false
         @Volatile var failQueue = false
         val releaseCalls = AtomicInteger()
+        @Volatile var gate: java.util.concurrent.CountDownLatch? = null
         override fun queueInput(data: ByteArray, ptsUs: Long): Boolean {
+            gate?.await(5, java.util.concurrent.TimeUnit.SECONDS)
             if (failQueue) throw IllegalStateException("boom")
             queuedTypes.add(H264.splitAnnexB(data).map { H264.nalType(it) })
             return true
@@ -43,20 +45,27 @@ class VideoRendererTest {
 
     private val handles = CopyOnWriteArrayList<FakeHandle>()
     private var failNextQueue = false
+    private var factoryGate: java.util.concurrent.CountDownLatch? = null
     private var now = 0L
     private val sizes = CopyOnWriteArrayList<Pair<Int, Int>>()
     private lateinit var surface: Surface
     private lateinit var renderer: VideoRenderer
 
-    private fun newRenderer(waitForIdr: Boolean = true) = VideoRenderer(
+    private fun newRenderer(
+        waitForIdr: Boolean = true,
+        interval: Long = 60_000,
+        maxPending: Int = 30,
+        clk: () -> Long = { now },
+    ) = VideoRenderer(
         codecFactory = { f, _ ->
             FakeHandle(f.getInteger(MediaFormat.KEY_WIDTH), f.getInteger(MediaFormat.KEY_HEIGHT))
-                .also { if (failNextQueue) { it.failQueue = true; failNextQueue = false }; handles.add(it) }
+                .also { it.gate = factoryGate; if (failNextQueue) { it.failQueue = true; failNextQueue = false }; handles.add(it) }
         },
         onPictureSize = { w, h -> sizes.add(w to h) },
-        clock = { now },
-        restartIntervalMs = 60_000, // never fires on its own; tests advance [now] and send data
+        clock = clk,
+        restartIntervalMs = interval, // default never fires on its own; tests advance [now] and send data
         waitForIdrAfterConfigure = waitForIdr,
+        maxPendingBuffers = maxPending,
     )
 
     @Before fun setUp() {
@@ -65,6 +74,14 @@ class VideoRendererTest {
     }
 
     @After fun tearDown() { renderer.release() }
+
+    private fun swap(r: VideoRenderer) {
+        renderer.release()
+        handles.clear()
+        renderer = r.also { it.setSurface(surface) }
+    }
+
+    private val sei = hex("06050401020304")
 
     private fun settle() = assertTrue(renderer.awaitIdle())
 
@@ -183,5 +200,105 @@ class VideoRendererTest {
         renderer.queue(annexB(idr), 1) // ignored, no crash
         renderer.setSurface(null)
         renderer.reset()
+    }
+
+    @Test
+    fun iosSingleBufferConfiguresOnceAndIsQueuedWhole() {
+        renderer.queue(annexB(sps1080, pps, sei, idr), 0)
+        renderer.queue(annexB(pFrame), 1)
+        settle()
+        assertEquals(1, handles.size)
+        assertEquals(listOf(listOf(7, 8, 6, 5), listOf(1)), handles[0].queuedTypes.toList())
+    }
+
+    @Test
+    fun iosSingleBufferOnRotationReconfiguresOnceWithoutStall() {
+        renderer.queue(annexB(sps1080, pps, idr), 0)
+        renderer.queue(annexB(sps500, pps, sei, idr), 1)
+        renderer.queue(annexB(pFrame), 2)
+        settle()
+        assertEquals(2, handles.size)
+        assertTrue(handles[0].released)
+        assertEquals(500 to 1080, handles[1].width to handles[1].height)
+        assertEquals(listOf(listOf(7, 8, 6, 5), listOf(1)), handles[1].queuedTypes.toList())
+    }
+
+    @Test
+    fun restartReplaysCachedIdrAccessUnitFirst() {
+        renderer.queue(annexB(sps1080, pps, idr), 0)
+        settle()
+        handles[0].failQueue = true
+        renderer.queue(annexB(pFrame), 1) // codec error
+        settle()
+        assertTrue(handles[0].released)
+        now += 60_000
+        renderer.queue(annexB(pFrame), 2) // backoff elapsed: restart
+        settle()
+        assertEquals(2, handles.size)
+        assertEquals(listOf(listOf(7, 8, 5), listOf(1)), handles[1].queuedTypes.toList())
+    }
+
+    @Test
+    fun surfaceRecreationReplaysCachedIdr() {
+        renderer.queue(annexB(sps1080, pps, idr), 0)
+        settle()
+        renderer.setSurface(null)
+        renderer.setSurface(Surface(SurfaceTexture(2)))
+        settle()
+        assertEquals(listOf(listOf(7, 8, 5)), handles[1].queuedTypes.toList())
+    }
+
+    @Test
+    fun idrWaitGivesUpAfterCeiling() {
+        renderer.queue(annexB(sps1080, pps), 0)
+        renderer.queue(annexB(pFrame), 1)
+        settle()
+        now += 1_000
+        renderer.queue(annexB(pFrame), 2) // still waiting
+        settle()
+        now += 1_500 // 2.5 s since configure
+        renderer.queue(annexB(pFrame), 3)
+        renderer.queue(annexB(pFrame), 4)
+        settle()
+        assertEquals(listOf(listOf(7, 8), listOf(1), listOf(1)), handles[0].queuedTypes.toList())
+    }
+
+    @Test
+    fun backpressureDropsOnlyNonIdrBuffers() {
+        factoryGate = java.util.concurrent.CountDownLatch(1)
+        swap(newRenderer(waitForIdr = false, maxPending = 5))
+        renderer.queue(annexB(sps1080, pps), 0) // renderer thread blocks feeding params
+        repeat(10) { renderer.queue(annexB(pFrame), it + 1L) }
+        repeat(3) { renderer.queue(annexB(idr), 20L + it) }
+        repeat(5) { renderer.queue(annexB(sps1080, pps), 30L + it) }
+        factoryGate!!.countDown()
+        settle()
+        val types = handles[0].queuedTypes.toList()
+        assertEquals(3, types.count { it == listOf(5) })
+        val ps = types.count { it == listOf(1) }
+        assertTrue("some P frames kept ($ps)", ps in 1..9)
+    }
+
+    @Test
+    fun spsParseFailureFallsBackToAnnouncedSize() {
+        renderer.onFormat(1280, 720)
+        renderer.queue(annexB(hex("676400"), pps, idr), 0)
+        settle()
+        assertEquals(1, handles.size)
+        assertEquals(1280 to 720, handles[0].width to handles[0].height)
+        assertEquals(listOf(1280 to 720), sizes.toList())
+    }
+
+    @Test
+    fun scheduledRetryActuallyRetries() {
+        swap(newRenderer(interval = 50, clk = { System.currentTimeMillis() }))
+        failNextQueue = true
+        renderer.queue(annexB(sps1080, pps, idr), 0)
+        val deadline = System.currentTimeMillis() + 5_000
+        while (handles.size < 2 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        settle()
+        assertEquals(2, handles.size)
+        assertTrue(handles[0].released)
+        assertFalse(handles[1].released)
     }
 }

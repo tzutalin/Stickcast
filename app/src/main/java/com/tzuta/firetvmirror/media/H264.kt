@@ -7,12 +7,15 @@ object H264 {
     const val NAL_SPS = 7
     const val NAL_PPS = 8
 
+    /** One NAL located inside a buffer: [start] is the header byte, [end] exclusive; no copy is made. */
+    class NalRef(val start: Int, val end: Int, val type: Int)
+
     /**
-     * Splits an Annex-B buffer into NAL units (start codes removed, header byte kept). Handles 3- and
-     * 4-byte start codes; trailing zero bytes before the next start code are dropped. Bytes before the
-     * first start code are ignored.
+     * Locates the NAL units of an Annex-B buffer without copying any payload. Handles 3- and 4-byte start
+     * codes; trailing zero bytes before the next start code are excluded. Bytes before the first start code
+     * are ignored.
      */
-    fun splitAnnexB(buf: ByteArray): List<ByteArray> {
+    fun scan(buf: ByteArray): List<NalRef> {
         val starts = ArrayList<Int>() // index of first byte after each start code
         var i = 0
         while (i + 2 < buf.size) {
@@ -23,13 +26,30 @@ object H264 {
                 i++
             }
         }
-        val out = ArrayList<ByteArray>(starts.size)
+        val out = ArrayList<NalRef>(starts.size)
         for ((n, s) in starts.withIndex()) {
             var end = if (n + 1 < starts.size) starts[n + 1] - 3 else buf.size
             while (end > s && buf[end - 1].toInt() == 0) end-- // 4-byte start code's leading zero / trailing_zero_8bits
-            if (end > s) out.add(buf.copyOfRange(s, end))
+            if (end > s) out.add(NalRef(s, end, buf[s].toInt() and 0x1F))
         }
         return out
+    }
+
+    /** Splits an Annex-B buffer into NAL units (start codes removed, header byte kept); copies each NAL. */
+    fun splitAnnexB(buf: ByteArray): List<ByteArray> = scan(buf).map { buf.copyOfRange(it.start, it.end) }
+
+    /**
+     * Displayed picture size from decoder output-format values: the inclusive crop rect if all four edges
+     * are present, else the plain width/height; null if no positive size results.
+     */
+    fun pictureSize(
+        cropLeft: Int?, cropRight: Int?, cropTop: Int?, cropBottom: Int?,
+        width: Int?, height: Int?,
+    ): Pair<Int, Int>? {
+        val hasCrop = cropLeft != null && cropRight != null && cropTop != null && cropBottom != null
+        val w = if (hasCrop) cropRight!! - cropLeft!! + 1 else width ?: 0
+        val h = if (hasCrop) cropBottom!! - cropTop!! + 1 else height ?: 0
+        return if (w > 0 && h > 0) w to h else null
     }
 
     /** nal_unit_type of a NAL (with header byte, no start code). */

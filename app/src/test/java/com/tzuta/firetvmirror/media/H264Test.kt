@@ -63,4 +63,21 @@ class H264Test {
 
     @Test(expected = IllegalArgumentException::class)
     fun spsDimensionsRejectsNonSps() { H264.spsDimensions(hex("68ebe3cb22c0")) }
+
+    @Test
+    fun pictureSizeUsesCropRectElseSize() {
+        assertEquals(1920 to 1080, H264.pictureSize(0, 1919, 0, 1079, 1920, 1088))
+        assertEquals(1920 to 1080, H264.pictureSize(null, null, null, null, 1920, 1080))
+        assertEquals(1280 to 720, H264.pictureSize(0, 1279, null, 719, 1280, 720)) // partial crop ignored
+        assertEquals(null, H264.pictureSize(null, null, null, null, null, null))
+        assertEquals(null, H264.pictureSize(null, null, null, null, 0, 720))
+    }
+
+    @Test
+    fun scanReportsOffsetsWithoutCopying() {
+        val buf = byteArrayOf(0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x65, 9)
+        val refs = H264.scan(buf)
+        assertEquals(listOf(7, 5), refs.map { it.type })
+        assertEquals(listOf(4 to 7, 10 to 12), refs.map { it.start to it.end })
+    }
 }
