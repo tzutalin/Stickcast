@@ -89,6 +89,7 @@ class ReceiverServiceTest {
     }
 
     private val service get() = controller.get()
+    private val appName get() = context.getString(com.tzuta.firetvmirror.R.string.app_name)
 
     private fun callback(): ConnectivityManager.NetworkCallback {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -112,7 +113,7 @@ class ReceiverServiceTest {
         cb.onAvailable(network)
         cb.onLinkPropertiesChanged(network, props("192.168.1.10"))
         advance(1500)
-        assertEquals(listOf("stop", "start:Laura FireTV AirScreen"), fake.calls)
+        assertEquals(listOf("stop", "start:$appName"), fake.calls)
         assertEquals(ReceiverState.Ready, service.state.value)
 
         // New IPv4 address on the same network: stop then start again, debounced to one restart.
@@ -122,7 +123,7 @@ class ReceiverServiceTest {
         advance(500)
         assertTrue(fake.calls.isEmpty())
         advance(1000)
-        assertEquals(listOf("stop", "start:Laura FireTV AirScreen"), fake.calls)
+        assertEquals(listOf("stop", "start:$appName"), fake.calls)
     }
 
     @Test
@@ -152,7 +153,7 @@ class ReceiverServiceTest {
 
         cb.onAvailable(network)
         advance(1500)
-        assertEquals(listOf("stop", "stop", "start:Laura FireTV AirScreen"), fake.calls)
+        assertEquals(listOf("stop", "stop", "start:$appName"), fake.calls)
         assertEquals(ReceiverState.Ready, service.state.value)
     }
 
@@ -543,6 +544,78 @@ class ReceiverServiceTest {
         service.rename("Two")
         advance(1500)
         assertEquals(listOf("stop", "start:Two"), fake.calls)
+    }
+
+    @Test
+    fun renameWhileMirroringDefersRestartUntilReady() {
+        ready()
+        enterMirroring()
+        fake.calls.clear()
+        assertEquals(RenameResult.Deferred, service.rename("New Name"))
+        advance(5000)
+        assertTrue("no stop/start during a session", fake.calls.isEmpty())
+        assertTrue(service.state.value is ReceiverState.Mirroring)
+        assertEquals("New Name", AppSettings.from(context).receiverName)
+
+        nativeListener.onConnectionClosed(0)
+        advance(1500)
+        assertEquals(listOf("stop", "start:New Name"), fake.calls)
+        assertEquals(ReceiverState.Ready, service.state.value)
+
+        advance(5000)
+        assertEquals("exactly one restart", 1, fake.starts)
+    }
+
+    @Test
+    fun renameWhileCastingDefersRestartUntilReady() {
+        ready()
+        enterCasting()
+        fake.calls.clear()
+        assertEquals(RenameResult.Deferred, service.rename("Cast Name"))
+        advance(5000)
+        assertTrue(fake.calls.isEmpty())
+        nativeListener.onHlsStop()
+        advance(1500)
+        assertEquals(listOf("stop", "start:Cast Name"), fake.calls)
+    }
+
+    @Test
+    fun deferredRenameChangedAgainRestartsOnceWithLastName() {
+        ready()
+        enterMirroring()
+        fake.calls.clear()
+        service.rename("One")
+        service.rename("Two")
+        nativeListener.onConnectionClosed(0)
+        advance(1500)
+        assertEquals(listOf("stop", "start:Two"), fake.calls)
+    }
+
+    @Test
+    fun deferredRenameRevertedBeforeSessionEndsDoesNotRestart() {
+        ready()
+        val original = AppSettings.from(context).receiverName
+        enterMirroring()
+        fake.calls.clear()
+        service.rename("Temp")
+        service.rename(original)
+        nativeListener.onConnectionClosed(0)
+        advance(5000)
+        assertTrue(fake.calls.isEmpty())
+    }
+
+    @Test
+    fun renameWhileReadyAppliesImmediately() {
+        ready()
+        assertEquals(RenameResult.Applied, service.rename("Now"))
+        advance(1500)
+        assertEquals(listOf("stop", "start:Now"), fake.calls)
+    }
+
+    @Test
+    fun renameToSameNameReportsUnchanged() {
+        ready()
+        assertEquals(RenameResult.Unchanged, service.rename(AppSettings.from(context).receiverName))
     }
 
     @Test

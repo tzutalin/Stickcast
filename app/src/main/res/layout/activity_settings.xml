@@ -39,7 +39,6 @@
             android:imeOptions="actionDone"
             android:importantForAutofill="no"
             android:inputType="text"
-            android:maxLength="63"
             android:maxLines="1"
             android:padding="12dp"
             android:textColor="@color/text_primary"
@@ -68,6 +67,7 @@
             android:layout_marginTop="8dp"
             android:text="@string/settings_saved"
             android:textColor="@color/accent"
+            android:accessibilityLiveRegion="polite"
             android:textSize="20sp"
             android:visibility="invisible" />
 

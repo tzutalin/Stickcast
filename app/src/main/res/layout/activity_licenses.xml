@@ -5,6 +5,7 @@
     android:layout_height="match_parent"
     android:background="@color/background_dark"
     android:focusable="true"
+    android:foreground="@drawable/focus_fg"
     android:padding="32dp">
 
     <TextView

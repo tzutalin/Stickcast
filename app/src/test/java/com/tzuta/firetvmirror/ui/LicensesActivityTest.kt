@@ -20,4 +20,30 @@ class LicensesActivityTest {
         assertTrue(text.isFocusable)
         assertTrue(a.findViewById<android.view.View>(R.id.licenses_scroll).isFocusable)
     }
+
+    private fun text(): String {
+        val a = Robolectric.buildActivity(LicensesActivity::class.java).create().start().resume().get()
+        return a.findViewById<TextView>(R.id.licenses_text).text.toString()
+    }
+
+    @Test
+    fun includesFullLicenseTexts() {
+        val s = text()
+        assertTrue(s.contains("GNU GENERAL PUBLIC LICENSE") && s.contains("Version 3, 29 June 2007"))
+        assertTrue(s.contains("GNU LESSER GENERAL PUBLIC LICENSE") && s.contains("Version 2.1, February 1999"))
+        assertTrue(s.contains("Apache License") && s.contains("Version 2.0, January 2004"))
+        // The notices come first, then the full texts.
+        assertTrue(s.indexOf("UxPlay") < s.indexOf("Version 3, 29 June 2007"))
+    }
+
+    @Test
+    fun marksSourceOfferAsPlaceholder() {
+        assertTrue(text().contains("[SOURCE OFFER \u2013 to be completed before release]"))
+    }
+
+    @Test
+    fun scrollViewShowsFocusIndicator() {
+        val a = Robolectric.buildActivity(LicensesActivity::class.java).create().start().resume().get()
+        assertTrue(a.findViewById<android.view.View>(R.id.licenses_scroll).foreground != null)
+    }
 }

@@ -43,6 +43,18 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
+/** Outcome of [ReceiverService.rename]. */
+enum class RenameResult {
+    /** The stored name did not change. */
+    Unchanged,
+
+    /** Stored, and the receiver re-announces shortly. */
+    Applied,
+
+    /** Stored; the restart waits until the current mirror/cast session ends. */
+    Deferred,
+}
+
 /**
  * Foreground service that owns the receiver: native AirPlay server, renderers, HLS player and
  * network handling. Activities are only displays; they bind to attach surfaces/players.
@@ -193,6 +205,7 @@ class ReceiverService : Service() {
         updateWakeLock(new)
         getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(new))
         if (new is ReceiverState.Mirroring && old !is ReceiverState.Mirroring) launchActivity(MirrorActivity::class.java)
+        if (new == ReceiverState.Ready && renamePending && currentNetwork != null) scheduleRestart()
         notifyStateListeners()
     }
 
@@ -265,16 +278,37 @@ class ReceiverService : Service() {
     // ---- native server ----
 
     /**
-     * Main thread. Stores the (sanitized) receiver name and, if it changed, re-announces under the new
-     * name through the debounced restart path. Without a network the next onAvailable restart picks it up.
+     * Main thread. Stores the (sanitized) receiver name. If it changed and a network exists, re-announces
+     * under the new name through the debounced restart path, except during a mirror/cast session: the
+     * restart would drop the sender, so it is deferred until the state returns to Ready ([onStateChanged]).
+     * Without a network the next onAvailable restart picks the name up.
      */
-    fun rename(newName: String) {
-        if (destroyed) return
+    fun rename(newName: String): RenameResult {
+        if (destroyed) return RenameResult.Unchanged
         val settings = AppSettings.from(this)
         val before = settings.receiverName
         settings.receiverName = newName
-        if (settings.receiverName != before && currentNetwork != null) scheduleRestart()
+        val after = settings.receiverName
+        val inSession = stateFlow.value.let { it is ReceiverState.Mirroring || it is ReceiverState.Casting }
+        return when {
+            inSession -> {
+                // Compare with the name the running server announces, so a revert cancels the pending restart.
+                renamePending = after != announcedName
+                if (renamePending) RenameResult.Deferred else RenameResult.Unchanged
+            }
+            after == before -> RenameResult.Unchanged
+            else -> {
+                if (currentNetwork != null) scheduleRestart()
+                RenameResult.Applied
+            }
+        }
     }
+
+    /** Main thread. Name changed during a session; restart once the session is over. */
+    private var renamePending = false
+
+    /** Main thread. The name the native server was last started with. */
+    private var announcedName: String? = null
 
     /** Main thread. Debounced so a burst of network callbacks causes one stop+start. */
     private fun scheduleRestart() {
@@ -296,6 +330,8 @@ class ReceiverService : Service() {
         val mac = DeviceIdentity.macAddress(DeviceIdentity.prefs(this))
         val keyPath = DeviceIdentity.keyFile(this).absolutePath
         val name = settings.receiverName
+        announcedName = name
+        renamePending = false
         nativeExecutor.execute {
             server.stop()
             val ok = server.start(name, mac, keyPath, true, listener)

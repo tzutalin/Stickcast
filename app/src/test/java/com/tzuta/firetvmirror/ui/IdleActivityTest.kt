@@ -18,7 +18,7 @@ import org.robolectric.Shadows.shadowOf
 @RunWith(RobolectricTestRunner::class)
 class IdleActivityTest {
     private lateinit var h: ServiceHarness
-    private val name = "Laura FireTV AirScreen"
+    private val name get() = h.context.getString(R.string.app_name)
 
     @Before
     fun setUp() {

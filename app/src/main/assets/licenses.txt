@@ -2,8 +2,10 @@ OPEN-SOURCE LICENSES
 
 This app (Laura FireTV AirScreen) is free software licensed under the GNU
 General Public License, version 3 (GPL-3.0), because it includes and is derived
-from UxPlay (GPL-3.0). The full text of the GPL-3.0 is at
-https://www.gnu.org/licenses/gpl-3.0.txt
+from UxPlay (GPL-3.0). The full texts of the GPL-3.0, LGPL-2.1 and Apache-2.0
+licenses follow these notices.
+
+[SOURCE OFFER – to be completed before release]
 Source code: available on request.
 
 This program is distributed in the hope that it will be useful, but WITHOUT ANY
@@ -23,16 +25,21 @@ Licensed under the GNU General Public License, version 3 or later, as stated
 in the upstream LICENSE file. A local patch (mDNS host name on Android) is
 listed in the source tree under app/src/main/cpp/uxplay-patches.
 
-Copyright lines in the vendored source files:
+Copyright lines in the vendored source files (as written in the file headers):
 
-  Copyright (C) 2011-2012 Juho Vähä-Herttua  (LGPL-2.1+)
-  Copyright (C) 2012, 2018 Juho Vähä-Herttua
+  Copyright (C) 2011-2012 Juho Vähä-Herttua  (most of lib/, LGPL-2.1+; also 2012, 2012-2015, 2018)
   Copyright (c) 2019 dsafa22
+  Copyright (c) 2019 dsafa22 and 2014 Joakim Plate, modified by Florian Draschbacher  (lib/raop_ntp.c)
   Copyright (C) 2019 Florian Draschbacher
   Copyright (C) 2020 Jaslo Ziska
-  Copyright (c) 2022, 2024 fduncanh (F. Duncanh)
-  Copyright (C) 2026 Omar Roth      (lib/fairplay_v2, lib/fairplay_playfair.c; LGPL-2.1+)
-  Copyright (C) 2026 kgbook         (lib/mdnsd; LGPL-2.1+)
+  Copyright (c) 2022 fduncanh
+  Copyright (c) 2024 fduncanh, All Rights Reserved.
+  Copyright (c) 2024 F. Duncanh, All Rights Reserved.
+  Modified by fduncanh, 2021-2026 (many files; "modified by fduncanh" notes in the headers)
+  Copyright (C) 2026 Omar Roth  (lib/fairplay_v2, lib/fairplay_playfair.c)
+  Copyright (C) 2026 kgbook  (lib/mdnsd/mdnsd.c, lib/mdnsd/mdnsd.h)
+  lib/mdnsd/dnssd_mdnsd.c: Copyright (C) 2011-2012 Juho Vähä-Herttua, modified by
+    fduncanh 2022, 2026, includes added code authored by kgbook, 2026
 
 Parts of UxPlay under lib/ are licensed under the GNU Lesser General Public
 License, version 2.1 or later (https://www.gnu.org/licenses/lgpl-2.1.txt).
@@ -40,9 +47,12 @@ License, version 2.1 or later (https://www.gnu.org/licenses/lgpl-2.1.txt).
 lib/playfair (FairPlay support code) is licensed under GPL-3.0; see
 lib/playfair/LICENSE.md in the source tree.
 
-lib/srp.c (Secure Remote Password) is MIT licensed:
+lib/srp.c and lib/srp.h (Secure Remote Password) are MIT licensed:
   Copyright (c) 2010 Tom Cocagne. All rights reserved.
-  Copyright (c) 2013 Tom Cocagne
+  Copyright (c) 2013 Tom Cocagne  (srp.c)
+  Copyright (c) 2014 Tom Cocagne  (srp.h)
+  Updated (2023) by fduncanh to replace deprecated OpenSSL SHA* hash functions and
+  modified (2023) by fduncanh for use with Apple's pair-setup-pin protocol.
   https://github.com/cocagne/csrp
   Permission is hereby granted, free of charge, to any person obtaining a copy
   of this software and associated documentation files (the "Software"), to deal
@@ -92,9 +102,8 @@ OpenSSL 3.5 (Apache-2.0)
 ==============================================================================
 https://www.openssl.org
 Statically linked (libcrypto), built from the OpenSSL 3.5.10 release.
-Licensed under the Apache License, Version 2.0:
-https://www.apache.org/licenses/LICENSE-2.0
-Copyright (c) The OpenSSL Project Authors.
+Licensed under the Apache License, Version 2.0 (full text below).
+Copyright 1995-2026 The OpenSSL Project Authors. All Rights Reserved.
 
 
 ==============================================================================
@@ -102,8 +111,12 @@ libplist (LGPL-2.1)
 ==============================================================================
 https://github.com/libimobiledevice/libplist
 Statically linked, built from libplist 2.9.0.
-Licensed under the GNU Lesser General Public License, version 2.1:
-https://www.gnu.org/licenses/lgpl-2.1.txt
+Licensed under the GNU Lesser General Public License, version 2.1 (full text below).
+Copyright (c) 2008 Zach C., All Rights Reserved.
+Copyright (c) 2009-2023 Nikias Bassen, All Rights Reserved.
+Copyright (c) 2010-2015 Martin Szulecki, All Rights Reserved.
+Copyright (c) 2011 Joshua Hill. All Rights Reserved.
+See the AUTHORS file of libplist (including bundled libcnary) for all contributors.
 The complete corresponding source of this app, including the means to relink
 against a modified libplist, is available as stated at the top of this notice.
 

@@ -14,6 +14,8 @@
     <string name="settings_name_label">Receiver name</string>
     <string name="settings_save">Save</string>
     <string name="settings_saved">Saved</string>
+    <string name="settings_saved_deferred">Saved. Name will apply when the current session ends</string>
+    <string name="settings_saved_next_start">Saved. Name will apply on next start</string>
     <string name="settings_boot">Start when the TV turns on</string>
     <string name="settings_licenses">Open-source licenses</string>
     <string name="licenses_title">Open-source licenses</string>
