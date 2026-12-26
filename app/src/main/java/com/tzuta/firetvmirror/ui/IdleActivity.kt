@@ -171,7 +171,7 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         main.removeCallbacks(castTicker)
         exoFacade.release()
         decoder.release()
-        audio.release()
+        audio.releaseAndWait()
         nativeExecutor.shutdown()
     }
 
