@@ -12,7 +12,7 @@
 
 ## Local patches
 
-None. Everything compiles unmodified with the NDK r28 (API 25) toolchain. Android-specific
+Everything else compiles unmodified with the NDK r28 (API 25) toolchain. Build
 configuration lives entirely in `app/src/main/cpp/CMakeLists.txt` (compile definitions
 `_LINUX TARGET_POSIX NOHOLD PLIST_210 PLIST_230 OPENSSL_API_COMPAT=0x10101000L`, etc.).
 
@@ -20,3 +20,4 @@ When a patch is needed, add `uxplay-patches/NNNN-name.patch` and list it here:
 
 | Patch | File(s) | Change | Reason |
 |-------|---------|--------|--------|
+| `0001-android-mdns-hostname.patch` | `lib/mdnsd/dnssd_mdnsd.c` | Under `__ANDROID__`, if `gethostname()` gives an empty or `localhost*` label, the mDNS host name becomes `FireTVMirror-<12 hex hw addr>.local` | Android reports `localhost`; the internal mdnsd does no probing/conflict resolution, so every receiver would publish A/AAAA records for `localhost.local`. The hw addr is random and persisted, so the label is unique and stable (25 ASCII letters/digits/hyphen, a valid DNS label) |

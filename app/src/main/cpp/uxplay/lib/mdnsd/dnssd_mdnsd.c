@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "../compat.h"
 #include "../dnssd.h"
@@ -59,7 +60,7 @@ static void dnssd_sanitize_label(char *label)
     }
 }
 
-static void dnssd_make_host_name(char *dst, size_t dst_len)
+static void dnssd_make_host_name(char *dst, size_t dst_len, const char *hwaddr)
 {
     char host[128];
 
@@ -68,6 +69,16 @@ static void dnssd_make_host_name(char *dst, size_t dst_len)
     }
     host[sizeof(host) - 1] = '\0';
     dnssd_sanitize_label(host);
+#ifdef __ANDROID__
+    /* Android's gethostname() is usually "localhost": with no probing or conflict
+       resolution here, every receiver would answer for localhost.local. Use a label
+       derived from the (random, persisted) hw addr instead: unique and stable. */
+    if (!host[0] || !strncasecmp(host, "localhost", 9)) {
+        snprintf(host, sizeof(host), "FireTVMirror-%s", hwaddr);
+    }
+#else
+    (void) hwaddr;
+#endif
     snprintf(dst, dst_len, "%s.local", host);
 }
 
@@ -89,7 +100,7 @@ static int dnssd_prepare_names(dnssd_private_t *dnssd, dnssd_t *dnssd_public)
         return -1;
     }
 
-    dnssd_make_host_name(dnssd->host_name, sizeof(dnssd->host_name));
+    dnssd_make_host_name(dnssd->host_name, sizeof(dnssd->host_name), hwaddr);
     return 0;
 }
 
