@@ -60,9 +60,15 @@ set_target_properties(uxairplay PROPERTIES OUTPUT_NAME airplay_core)
 target_include_directories(uxairplay PUBLIC ${UXPLAY_LIB})
 target_link_libraries(uxairplay PUBLIC playfair fairplay_v2 mdnsd llhttp dep_plist dep_crypto)
 
-# JNI shared library: libairplay.so. UxPlay archives are whole-archive linked so
-# raop_*/dnssd_* stay exported for the JNI bridge (Task 3).
+# JNI shared library: libairplay.so. The bridge is built with hidden visibility and
+# the version script exports only JNI_OnLoad and Java_*; everything else (UxPlay,
+# OpenSSL, libplist) stays local so --gc-sections can drop what the bridge doesn't reach.
 add_library(airplay SHARED bridge/airplay_jni.c)
-target_link_libraries(airplay PRIVATE
-  -Wl,--whole-archive uxairplay mdnsd -Wl,--no-whole-archive
-  playfair fairplay_v2 llhttp dep_plist dep_crypto log)
+target_compile_definitions(airplay PRIVATE ${UXPLAY_DEFS})
+target_compile_options(airplay PRIVATE -O2 -fPIC -Wall -Wextra -fvisibility=hidden)
+target_link_libraries(airplay PRIVATE uxairplay log)
+target_link_options(airplay PRIVATE
+  -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/bridge/exports.map
+  -Wl,--gc-sections)
+set_target_properties(airplay PROPERTIES
+  LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/bridge/exports.map)
