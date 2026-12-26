@@ -83,3 +83,7 @@ Install `release.apk` (or the Appstore build) and check:
 - [ ] Receiver starts after TV reboot (boot start enabled)
 - [ ] Licenses screen opens
 - [ ] The Fire TV home row shows the app banner
+- [ ] Stop mirroring from the iPhone Control Center: the TV returns to the idle screen (no black screen)
+- [ ] Mirror to cast switch, second iPhone taking over, and a Wi-Fi toggle all recover
+
+Expected, not a bug: a cast of a plain `http://` URL from a non-localhost host (for example a NAS on the LAN) is blocked by the cleartext policy (`res/xml/network_security_config.xml`); the log shows a cleartext error. HTTPS sources and the receiver's own localhost proxy work.

@@ -8,7 +8,7 @@ Date: 2026-12-25
 - Build: debug APK, UxPlay master 026f9ba, internal mdnsd, hls disabled.
 
 ## Result
-- Discovery: "TV Mirror Receiver" shows in Control Center → Screen Mirroring.
+- Discovery: "TV Mirror Receiver" (the spike-time label; now "Laura FireTV AirScreen") shows in Control Center → Screen Mirroring.
 - Pairing + FairPlay handshake: OK.
 - Video: H.264 decoded by hardware MediaCodec to SurfaceView, steady ~45–60 fps (dips to ~33 fps briefly).
 - Stream sizes: portrait 500x1080 (SPS crop of a 1920x1088 buffer), landscape 1920x888. Size changes arrive as new SPS; the
