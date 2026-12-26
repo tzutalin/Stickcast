@@ -1,0 +1,439 @@
+package com.tzuta.firetvmirror.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.wifi.WifiManager
+import android.os.Binder
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.util.Log
+import android.view.Surface
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.media3.exoplayer.ExoPlayer
+import com.tzuta.firetvmirror.R
+import com.tzuta.firetvmirror.media.AudioRenderer
+import com.tzuta.firetvmirror.media.CastController
+import com.tzuta.firetvmirror.media.ExoPlayerFacade
+import com.tzuta.firetvmirror.media.VideoRenderer
+import com.tzuta.firetvmirror.nativebridge.AirPlayNative
+import com.tzuta.firetvmirror.nativebridge.DeviceIdentity
+import com.tzuta.firetvmirror.nativebridge.ResetType
+import com.tzuta.firetvmirror.settings.AppSettings
+import com.tzuta.firetvmirror.ui.CastActivity
+import com.tzuta.firetvmirror.ui.MirrorActivity
+import java.net.Inet4Address
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Foreground service that owns the receiver: native AirPlay server, renderers, HLS player and
+ * network handling. Activities are only displays; they bind to attach surfaces/players.
+ *
+ * Threading: [nativeExecutor] is the only thread that calls [NativeServer.start]/[NativeServer.stop]
+ * (never from a listener callback, which would deadlock with the native thread join). Listener
+ * callbacks arrive on native threads and only touch thread-safe renderers, [dispatch], or post to main.
+ */
+class ReceiverService : Service() {
+    inner class LocalBinder : Binder() {
+        val service: ReceiverService get() = this@ReceiverService
+    }
+
+    private val binder = LocalBinder()
+    private val main = Handler(Looper.getMainLooper())
+    private val nativeExecutor: ExecutorService = executorFactory()
+    private lateinit var server: NativeServer
+
+    private val stateFlow = MutableStateFlow<ReceiverState>(ReceiverState.Stopped)
+    val state: StateFlow<ReceiverState> get() = stateFlow
+    private val stateListeners = CopyOnWriteArrayList<(ReceiverState) -> Unit>()
+
+    private var multicastLock: WifiManager.MulticastLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private val video = VideoRenderer(onPictureSize = { w, h -> main.post { onPictureSize(w, h) } })
+    private val audio = AudioRenderer()
+
+    // Mirror display attachment (main thread).
+    private var pictureSize: Pair<Int, Int>? = null
+    private var pictureSizeListener: ((Int, Int) -> Unit)? = null
+
+    // Local HLS playback. Created on first use on the main thread; hlsPlaybackInfo (native thread) only reads.
+    private var exoFacade: ExoPlayerFacade? = null
+    @Volatile private var cast: CastController? = null
+    var castActive = false
+        private set
+    private val castTicker = object : Runnable {
+        override fun run() {
+            cast?.refresh()
+            main.postDelayed(this, CastController.REFRESH_INTERVAL_MS)
+        }
+    }
+
+    // Network tracking (main thread).
+    private var connectivity: ConnectivityManager? = null
+    private var currentNetwork: Network? = null
+    private var currentIpv4: Set<String>? = null
+    private val restartRunnable = Runnable { restartNative() }
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            main.post {
+                currentNetwork = network
+                currentIpv4 = null
+                dispatch(ReceiverEvent.NetworkAvailable)
+                scheduleRestart()
+            }
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            val ips = linkProperties.linkAddresses.filter { it.address is Inet4Address }.map { it.address.hostAddress.orEmpty() }.toSet()
+            main.post {
+                if (network != currentNetwork) return@post
+                val previous = currentIpv4
+                currentIpv4 = ips
+                // First sample belongs to the start scheduled by onAvailable; later IP changes re-announce.
+                if (previous != null && previous != ips) scheduleRestart()
+            }
+        }
+
+        override fun onLost(network: Network) {
+            main.post {
+                if (network != currentNetwork) return@post
+                currentNetwork = null
+                currentIpv4 = null
+                main.removeCallbacks(restartRunnable)
+                dispatch(ReceiverEvent.NetworkLost)
+                resetMedia()
+                nativeExecutor.execute {
+                    server.stop()
+                    dispatch(ReceiverEvent.Stopped) // a queued start may have reported Started after the loss
+                }
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        server = nativeServerFactory()
+        createChannel()
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(ReceiverState.Stopped), foregroundType())
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        // mDNS needs multicast for as long as we advertise, not only while mirroring.
+        multicastLock = wifi.createMulticastLock("airplay-mdns").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+        connectivity = (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).also {
+            // Fires onAvailable immediately for the current default network, which starts the server.
+            it.registerDefaultNetworkCallback(networkCallback)
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onDestroy() {
+        connectivity?.unregisterNetworkCallback(networkCallback)
+        main.removeCallbacksAndMessages(null)
+        nativeExecutor.execute { server.stop() }
+        nativeExecutor.shutdown()
+        releaseWakeLock()
+        video.release()
+        audio.releaseAndWait()
+        exoFacade?.release()
+        multicastLock?.takeIf { it.isHeld }?.release()
+        multicastLock = null
+        super.onDestroy()
+    }
+
+    // ---- state ----
+
+    /** Thread-safe: applies [event] and runs side effects of any state change on the main thread. */
+    private fun dispatch(event: ReceiverEvent) {
+        val change = synchronized(stateFlow) {
+            val old = stateFlow.value
+            val new = reduce(old, event)
+            stateFlow.value = new
+            old to new
+        }
+        val (old, new) = change
+        if (old == new) return
+        main.post { onStateChanged(old, new) }
+    }
+
+    private fun onStateChanged(old: ReceiverState, new: ReceiverState) {
+        updateWakeLock(new)
+        getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(new))
+        if (new is ReceiverState.Mirroring && old !is ReceiverState.Mirroring) launchActivity(MirrorActivity::class.java)
+        notifyStateListeners()
+    }
+
+    /** Called on the main thread (immediately with the current state). Activities finish themselves from it. */
+    fun addStateListener(listener: (ReceiverState) -> Unit) {
+        stateListeners.add(listener)
+        listener(stateFlow.value)
+    }
+
+    fun removeStateListener(listener: (ReceiverState) -> Unit) {
+        stateListeners.remove(listener)
+    }
+
+    private fun notifyStateListeners() {
+        val s = stateFlow.value
+        stateListeners.forEach { it(s) }
+    }
+
+    private fun updateWakeLock(s: ReceiverState) {
+        if (s is ReceiverState.Mirroring || s is ReceiverState.Casting) {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "firetvmirror:session")
+                    .apply { setReferenceCounted(false); acquire() }
+            }
+        } else releaseWakeLock()
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.takeIf { it.isHeld }?.release()
+        wakeLock = null
+    }
+
+    // ---- native server ----
+
+    /** Main thread. Debounced so a burst of network callbacks causes one stop+start. */
+    private fun scheduleRestart() {
+        main.removeCallbacks(restartRunnable)
+        main.postDelayed(restartRunnable, restartDebounceMs)
+    }
+
+    /** Re-announce on the (possibly new) network so mdnsd re-samples the IPv4 address. */
+    private fun restartNative() {
+        dispatch(ReceiverEvent.Stopped)
+        resetMedia()
+        val settings = AppSettings.from(this)
+        val mac = DeviceIdentity.macAddress(DeviceIdentity.prefs(this))
+        val keyPath = DeviceIdentity.keyFile(this).absolutePath
+        val name = settings.receiverName
+        nativeExecutor.execute {
+            server.stop()
+            val ok = server.start(name, mac, keyPath, true, listener)
+            Log.i(TAG, "native start ok=$ok")
+            if (ok) dispatch(ReceiverEvent.Started)
+        }
+    }
+
+    /** Drops any decoder/audio/cast session (safe from any thread except where noted). */
+    private fun resetMedia() {
+        video.reset()
+        audio.release()
+        main.post { cast?.stop() }
+    }
+
+    // ---- display attachment (main thread, via binder) ----
+
+    fun setMirrorSurface(surface: Surface?) = video.setSurface(surface)
+
+    /** Latest displayed picture size, or null before the first frame of a session. */
+    fun currentPictureSize(): Pair<Int, Int>? = pictureSize
+
+    fun setPictureSizeListener(listener: ((Int, Int) -> Unit)?) {
+        pictureSizeListener = listener
+    }
+
+    private fun onPictureSize(w: Int, h: Int) {
+        Log.i(TAG, "picture ${w}x$h")
+        pictureSize = w to h
+        pictureSizeListener?.invoke(w, h)
+    }
+
+    /** The player CastActivity attaches its PlayerView to; null until a cast has started. */
+    fun castPlayer(): ExoPlayer? = exoFacade?.exo
+
+    fun castTogglePause() { cast?.togglePause() }
+
+    fun castEndLocally() { cast?.endLocally() }
+
+    private fun castController(): CastController {
+        cast?.let { return it }
+        val facade = ExoPlayerFacade(ExoPlayer.Builder(this).build()) { e -> main.post { cast?.onPlayerError(e) } }
+        exoFacade = facade
+        return CastController(facade).apply {
+            onActiveChanged = ::onCastActiveChanged
+            cast = this
+            main.post(castTicker)
+        }
+    }
+
+    private fun onCastActiveChanged(active: Boolean) {
+        castActive = active
+        if (active) {
+            video.reset()
+            audio.release()
+            launchActivity(CastActivity::class.java)
+        }
+        notifyStateListeners()
+    }
+
+    /**
+     * Fire OS 7 (API 28) lets a foreground service start activities. On API 29+/Fire OS 8 background
+     * activity start limits apply and this would need a full-screen-intent notification instead.
+     */
+    private fun launchActivity(cls: Class<*>) {
+        try {
+            startActivity(Intent(this, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "cannot start ${cls.simpleName}", e)
+        }
+    }
+
+    // ---- notification ----
+
+    private fun foregroundType(): Int =
+        // connectedDevice (not mediaPlayback): allowed to start from BOOT_COMPLETED on Android 15+, and its
+        // runtime prerequisite is met by CHANGE_WIFI_MULTICAST_STATE. Ignored below API 29.
+        if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+
+    private fun createChannel() {
+        if (Build.VERSION.SDK_INT < 26) return
+        val channel = NotificationChannel(CHANNEL_ID, "Receiver", NotificationManager.IMPORTANCE_LOW)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(s: ReceiverState): Notification {
+        val text = when (s) {
+            ReceiverState.Stopped -> "Starting or no network"
+            ReceiverState.Ready -> "Ready"
+            is ReceiverState.Mirroring -> "Mirroring"
+            is ReceiverState.Casting -> "Casting video"
+        }
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(text)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
+    // ---- native callbacks (native threads) ----
+
+    private val logged = HashSet<String>()
+    private fun logOnce(key: String, msg: String) {
+        if (synchronized(logged) { logged.add(key) }) Log.i(TAG, msg)
+    }
+
+    private val listener = object : AirPlayNative.Listener {
+        override fun onConnectionOpened() {
+            logOnce("open", "onConnectionOpened")
+            dispatch(ReceiverEvent.Connected)
+        }
+
+        override fun onConnectionClosed(reason: Int) {
+            Log.i(TAG, "onConnectionClosed reason=$reason: stopping mirror/cast")
+            // reset()/release() only post to their own threads, so they are safe here.
+            video.reset()
+            audio.release() // reusable: next onAudioFormat restarts it
+            main.post { cast?.stop() }
+            dispatch(ReceiverEvent.Closed(reason))
+        }
+
+        override fun onVideoFormat(width: Int, height: Int) {
+            logOnce("vfmt", "onVideoFormat ${width}x$height")
+            // A mirroring stream took over while a cast was showing.
+            main.post { if (castActive) cast?.stop() }
+            video.onFormat(width, height)
+            dispatch(ReceiverEvent.VideoFormat(width, height))
+        }
+
+        override fun onVideoData(data: ByteArray, ptsUs: Long) {
+            video.queue(data, ptsUs)
+        }
+
+        override fun onVideoReset(type: Int) {
+            Log.i(TAG, "onVideoReset type=$type")
+            video.reset()
+            // RTP_TO_HLS_TEARDOWN: mirroring hands over to a cast (onHlsPlay follows).
+            if (ResetType.handsOverToCast(type)) audio.release()
+            // HLS session over (sender shutdown / EOS): release the cast.
+            if (ResetType.endsCast(type)) {
+                main.post { cast?.stop() }
+                dispatch(ReceiverEvent.HlsStop)
+            }
+        }
+
+        override fun onAudioFormat(ct: Int, samplesPerFrame: Int) {
+            Log.i(TAG, "onAudioFormat ct=$ct spf=$samplesPerFrame (expect ct=8)")
+            audio.configure(ct, samplesPerFrame)
+        }
+
+        override fun onAudioData(data: ByteArray, ptsUs: Long) {
+            logOnce("adata", "onAudioData first: ${data.size} B pts=$ptsUs")
+            audio.queue(data, ptsUs)
+        }
+
+        override fun onAudioFlush() {
+            logOnce("aflush", "onAudioFlush")
+            audio.flush()
+        }
+
+        override fun onVolume(db: Float) {
+            Log.i(TAG, "onVolume db=$db")
+            audio.setVolumeDb(db)
+        }
+
+        override fun onHlsPlay(url: String, startPositionSec: Float) {
+            Log.i(TAG, "onHlsPlay $url @$startPositionSec")
+            dispatch(ReceiverEvent.HlsPlay(url))
+            main.post { castController().play(url, startPositionSec) }
+        }
+
+        override fun onHlsScrub(positionSec: Float) {
+            main.post { cast?.scrub(positionSec) }
+        }
+
+        override fun onHlsRate(rate: Float) {
+            Log.i(TAG, "onHlsRate $rate")
+            main.post { cast?.rate(rate) }
+        }
+
+        override fun onHlsStop() {
+            Log.i(TAG, "onHlsStop")
+            main.post { cast?.stop() }
+            dispatch(ReceiverEvent.HlsStop)
+        }
+
+        // Native thread: returns the snapshot refreshed every 250 ms on main.
+        override fun hlsPlaybackInfo(): FloatArray = cast?.playbackInfo() ?: floatArrayOf(0f, 0f, 0f)
+    }
+
+    companion object {
+        private const val TAG = "ReceiverService"
+        private const val CHANNEL_ID = "receiver"
+        private const val NOTIFICATION_ID = 1
+
+        /** Test seams. */
+        internal var nativeServerFactory: () -> NativeServer = { AirPlayNativeServer() }
+        internal var executorFactory: () -> ExecutorService = { Executors.newSingleThreadExecutor() }
+        internal var restartDebounceMs = 1000L
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(context, Intent(context, ReceiverService::class.java))
+        }
+    }
+}

@@ -11,6 +11,14 @@ object DeviceIdentity {
     private const val KEY_FILE_NAME = "airplay_key.pem"
     private val MAC_PATTERN = Regex("^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
 
+    /**
+     * Prefs file holding the MAC. The name is a leftover from the Phase-0 spike but must NOT change:
+     * the MAC is the receiver's identity for already-paired senders.
+     */
+    const val PREFS_NAME = "spike"
+
+    fun prefs(context: Context): SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
     /** Returns "aa:bb:cc:dd:ee:ff", generated once and persisted in [prefs]. */
     @Synchronized
     fun macAddress(prefs: SharedPreferences): String {

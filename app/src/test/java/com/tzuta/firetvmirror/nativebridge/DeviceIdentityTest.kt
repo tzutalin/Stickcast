@@ -46,4 +46,12 @@ class DeviceIdentityTest {
     fun keyFileIsInFilesDir() {
         assertEquals(java.io.File(context.filesDir, "airplay_key.pem"), DeviceIdentity.keyFile(context))
     }
+
+    @Test
+    fun macAddressPreservedAcrossMigration() {
+        // A MAC persisted by the Phase-0 spike build must still be the receiver's identity.
+        val legacy = context.getSharedPreferences("spike", Context.MODE_PRIVATE)
+        legacy.edit().clear().putString("airplay_mac_address", "02:11:22:33:44:55").commit()
+        assertEquals("02:11:22:33:44:55", DeviceIdentity.macAddress(DeviceIdentity.prefs(context)))
+    }
 }

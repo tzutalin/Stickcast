@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Laura FireTV AirScreen</string>
+    <string name="status_starting">Starting\u2026 (or no network)</string>
+    <string name="status_ready">Ready \u2014 select \'%1$s\' in Screen Mirroring</string>
+    <string name="status_mirroring">Mirroring</string>
+    <string name="status_casting">Casting video</string>
 </resources>
