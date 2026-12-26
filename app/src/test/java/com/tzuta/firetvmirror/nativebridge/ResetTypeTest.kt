@@ -22,4 +22,10 @@ class ResetTypeTest {
         assertTrue(ResetType.handsOverToCast(5))
         assertFalse(ResetType.handsOverToCast(2))
     }
+
+    @Test
+    fun onlyRtpShutdownEndsMirror() {
+        assertTrue(ResetType.endsMirror(1))
+        for (t in listOf(0, 2, 3, 4, 5)) assertFalse(ResetType.endsMirror(t))
+    }
 }

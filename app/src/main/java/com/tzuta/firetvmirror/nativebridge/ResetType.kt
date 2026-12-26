@@ -14,4 +14,7 @@ object ResetType {
 
     /** Mirroring is handing over to a cast: mirror audio/decoder must be released. */
     fun handsOverToCast(type: Int): Boolean = type == RTP_TO_HLS_TEARDOWN
+
+    /** The mirror stream was torn down while the connection may stay open: mirroring is over. */
+    fun endsMirror(type: Int): Boolean = type == RTP_SHUTDOWN
 }

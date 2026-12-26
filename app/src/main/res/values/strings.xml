@@ -3,6 +3,7 @@
     <string name="app_name">Laura FireTV AirScreen</string>
     <string name="status_ready">Ready</string>
     <string name="status_starting">Starting\u2026</string>
+    <string name="status_failed">Receiver failed to start \u2014 retrying</string>
     <string name="status_no_wifi">No Wi-Fi</string>
     <string name="status_mirroring">Mirroring</string>
     <string name="status_casting">Casting video</string>
@@ -20,4 +21,7 @@
     <string name="settings_licenses">Open-source licenses</string>
     <string name="licenses_title">Open-source licenses</string>
     <string name="licenses_load_failed">Could not load the license notices.</string>
+    <string name="notification_channel">Receiver</string>
+    <string name="notification_stopped">Starting or no network</string>
+    <string name="notification_failed">Receiver failed to start \u2014 retrying</string>
 </resources>

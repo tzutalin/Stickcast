@@ -62,7 +62,11 @@ class IdleActivity : AppCompatActivity() {
         ip.text = address?.let { getString(R.string.idle_ip, it) }.orEmpty()
         status.text = getString(
             when (s) {
-                ReceiverState.Stopped -> if (address == null) R.string.status_no_wifi else R.string.status_starting
+                ReceiverState.Stopped -> when {
+                    address == null -> R.string.status_no_wifi
+                    binding.service?.startFailed == true -> R.string.status_failed
+                    else -> R.string.status_starting
+                }
                 ReceiverState.Ready -> R.string.status_ready
                 is ReceiverState.Mirroring -> R.string.status_mirroring
                 is ReceiverState.Casting -> R.string.status_casting

@@ -11,7 +11,10 @@ import android.net.Network
 import android.os.Looper
 import android.view.KeyEvent
 import androidx.test.core.app.ApplicationProvider
+import com.tzuta.firetvmirror.media.CastController
+import com.tzuta.firetvmirror.media.VideoRenderer
 import com.tzuta.firetvmirror.nativebridge.AirPlayNative
+import com.tzuta.firetvmirror.nativebridge.ResetType
 import com.tzuta.firetvmirror.settings.AppSettings
 import com.tzuta.firetvmirror.ui.CastActivity
 import com.tzuta.firetvmirror.ui.IdleActivity
@@ -74,6 +77,7 @@ class ReceiverServiceTest {
         ReceiverService.executorFactory = { DirectExecutorService() }
         ReceiverService.restartDebounceMs = 1000L
         ReceiverService.startRetryDelayMs = 3000L
+        ReceiverService.slowRetryDelayMs = 20_000L
         ReceiverService.sessionEndTimeoutMs = 3000L
         controller = Robolectric.buildService(ReceiverService::class.java).create()
     }
@@ -85,6 +89,7 @@ class ReceiverServiceTest {
         ReceiverService.executorFactory = { java.util.concurrent.Executors.newSingleThreadExecutor() }
         ReceiverService.restartDebounceMs = 1000L
         ReceiverService.startRetryDelayMs = 3000L
+        ReceiverService.slowRetryDelayMs = 20_000L
         ReceiverService.sessionEndTimeoutMs = 3000L
     }
 
@@ -490,7 +495,7 @@ class ReceiverServiceTest {
     }
 
     @Test
-    fun startFailureRetriesThreeTimesThenGivesUp() {
+    fun startFailureRetriesThreeTimesThenRetriesSlowlyAndFlagsFailure() {
         fake.startResult = false
         callback().onAvailable(network)
         advance(1500)
@@ -499,11 +504,199 @@ class ReceiverServiceTest {
         assertEquals(2, fake.starts)
         advance(3000)
         assertEquals(3, fake.starts)
+        assertFalse(service.startFailed)
         advance(3000)
         assertEquals(4, fake.starts)
-        advance(10000)
-        assertEquals(4, fake.starts)
+        assertTrue("fast retries exhausted", service.startFailed)
         assertEquals(ReceiverState.Stopped, service.state.value)
+        assertEquals("Receiver failed to start \u2014 retrying", notificationText())
+
+        advance(19_000)
+        assertEquals(4, fake.starts)
+        advance(1_500)
+        assertEquals(5, fake.starts)
+        advance(20_000)
+        assertEquals(6, fake.starts)
+        assertTrue(service.startFailed)
+
+        // The slow retry finally works: flag cleared, Ready.
+        fake.startResult = true
+        advance(20_000)
+        assertEquals(7, fake.starts)
+        assertEquals(ReceiverState.Ready, service.state.value)
+        assertFalse(service.startFailed)
+        assertEquals("Ready", notificationText())
+        advance(60_000)
+        assertEquals(7, fake.starts)
+    }
+
+    @Test
+    fun slowRetryStopsWhenNetworkIsLost() {
+        fake.startResult = false
+        val cb = callback()
+        cb.onAvailable(network)
+        advance(1500 + 9000 + 500)
+        assertEquals(4, fake.starts)
+        assertTrue(service.startFailed)
+        cb.onLost(network)
+        idle()
+        assertFalse(service.startFailed)
+        advance(120_000)
+        assertEquals(4, fake.starts)
+    }
+
+    @Test
+    fun slowRetryStopsAfterDestroy() {
+        fake.startResult = false
+        callback().onAvailable(network)
+        advance(1500 + 9000 + 500)
+        assertEquals(4, fake.starts)
+        controller.destroy()
+        advance(120_000)
+        assertEquals(4, fake.starts)
+        controller = Robolectric.buildService(ReceiverService::class.java).create() // for tearDown
+    }
+
+    private fun notificationText(): String {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        return shadowOf(nm.activeNotifications.first { it.id == 1 }.notification).contentText.toString()
+    }
+
+    @Test
+    fun rtpShutdownWhileMirroringEndsMirroringWithConnectionOpen() {
+        ready()
+        enterMirroring()
+        nativeListener.onAudioFormat(8, 480)
+        nativeListener.onVideoReset(ResetType.RTP_SHUTDOWN) // mirror TEARDOWN; no onConnectionClosed follows
+        idle()
+        assertEquals(ReceiverState.Ready, service.state.value)
+        assertEquals(0, fake.disconnects)
+        assertEquals(0, fake.stops)
+        // The sender can mirror again on the same connection.
+        enterMirroring()
+    }
+
+    @Test
+    fun rtpShutdownIsIgnoredWhileCastingOrReady() {
+        ready()
+        nativeListener.onVideoReset(ResetType.RTP_SHUTDOWN)
+        idle()
+        assertEquals(ReceiverState.Ready, service.state.value)
+        enterCasting()
+        nativeListener.onVideoReset(ResetType.RTP_SHUTDOWN)
+        idle()
+        assertTrue(service.state.value is ReceiverState.Casting)
+    }
+
+    @Test
+    fun mirrorToCastSwitchKeepsCastingWithRtpToHlsReset() {
+        ready()
+        enterMirroring()
+        nativeListener.onVideoReset(ResetType.RTP_TO_HLS_TEARDOWN)
+        idle()
+        assertTrue("still mirroring until the cast starts", service.state.value is ReceiverState.Mirroring)
+        enterCasting()
+    }
+
+    @Test
+    fun lateCallbackAfterDestroyDoesNotLaunchOrNotify() {
+        ready()
+        val listener = nativeListener
+        controller.destroy()
+        shadowOf(context).clearNextStartedActivities()
+        listener.onVideoFormat(1280, 720) // a callback from the still-stopping native server
+        idle()
+        assertNull(shadowOf(context).nextStartedActivity)
+        controller = Robolectric.buildService(ReceiverService::class.java).create() // for tearDown
+    }
+
+    /** True if a task is due within the ticker interval (other, longer timers may exist). */
+    private fun tickerDue(): Boolean {
+        val next = shadowOf(Looper.getMainLooper()).nextScheduledTaskTime.toMillis()
+        return next != 0L && next - android.os.SystemClock.uptimeMillis() <= CastController.REFRESH_INTERVAL_MS
+    }
+
+    @Test
+    fun castTickerRunsOnlyWhileCastIsActive() {
+        ready()
+        advance(1000)
+        assertFalse("no ticker before any cast", tickerDue())
+        enterCasting()
+        assertTrue(service.castActive)
+        assertTrue("ticker scheduled during cast", tickerDue())
+
+        nativeListener.onHlsStop()
+        idle()
+        assertFalse(service.castActive)
+        advance(1000)
+        assertFalse("ticker stopped after cast", tickerDue())
+
+        enterCasting() // a second cast restarts it
+        assertTrue(tickerDue())
+    }
+
+    @Test
+    fun duplicateConnectionClosedIsHarmless() {
+        ready()
+        enterMirroring()
+        nativeListener.onConnectionClosed(0)
+        nativeListener.onConnectionClosed(1) // reset followed by destroy for the same connection
+        nativeListener.onConnectionClosed(0)
+        idle()
+        assertEquals(ReceiverState.Ready, service.state.value)
+        assertNull(service.currentPictureSize())
+        enterMirroring()
+        assertEquals(ReceiverState.Mirroring(1280, 720), service.state.value)
+    }
+
+    @Test
+    fun secondConnectionVideoFormatRecreatesVideoDecoder() {
+        class Handle(val w: Int, val h: Int) : VideoRenderer.CodecHandle {
+            @Volatile var released = false
+            override fun queueInput(data: ByteArray, ptsUs: Long) = true
+            override fun drainOutput(onPictureSize: (Int, Int) -> Unit) = Unit
+            override fun release() { released = true }
+        }
+        fun hex(s: String) = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+        fun annexB(vararg nals: ByteArray) = nals.fold(ByteArray(0)) { acc, n -> acc + hex("00000001") + n }
+        val sps1080 = hex("67640028acd940780227e5c044000003000400000300f03c60c658")
+        val sps500 = hex("6764001facd94080089e7970110000030001000003003c0f183196")
+        val pps = hex("68ebe3cb22c0")
+        val idr = hex("6588840000")
+
+        val handles = java.util.concurrent.CopyOnWriteArrayList<Handle>()
+        ReceiverService.videoCodecFactory = { f, _ ->
+            Handle(f.getInteger(android.media.MediaFormat.KEY_WIDTH), f.getInteger(android.media.MediaFormat.KEY_HEIGHT)).also { handles.add(it) }
+        }
+        try {
+            // The factory is read at construction, so rebuild the service for this test.
+            controller.destroy()
+            controller = Robolectric.buildService(ReceiverService::class.java).create()
+            ready()
+            service.setMirrorSurface(android.view.Surface(android.graphics.SurfaceTexture(0)))
+
+            nativeListener.onVideoFormat(1920, 1080)
+            nativeListener.onVideoData(annexB(sps1080, pps), 0)
+            nativeListener.onVideoData(annexB(idr), 1)
+            assertTrue(service.videoForTest.awaitIdle())
+            idle()
+            assertEquals(1, handles.size)
+            assertEquals(ReceiverState.Mirroring(1920, 1080), service.state.value)
+
+            // A second phone takes over (NOHOLD) and starts its own mirror stream with a different SPS.
+            nativeListener.onVideoFormat(500, 1080)
+            nativeListener.onVideoData(annexB(sps500, pps), 2)
+            nativeListener.onVideoData(annexB(idr), 3)
+            assertTrue(service.videoForTest.awaitIdle())
+            idle()
+            assertEquals(2, handles.size)
+            assertTrue("old decoder released", handles[0].released)
+            assertFalse(handles[1].released)
+            assertEquals(500 to 1080, handles[1].w to handles[1].h)
+            assertEquals(ReceiverState.Mirroring(500, 1080), service.state.value)
+        } finally {
+            ReceiverService.videoCodecFactory = { f, s -> VideoRenderer.AndroidCodecHandle.create(f, s) }
+        }
     }
 
     @Test

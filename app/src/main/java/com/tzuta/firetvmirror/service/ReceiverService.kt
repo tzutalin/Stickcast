@@ -81,7 +81,11 @@ class ReceiverService : Service() {
     internal val multicastLockForTest: WifiManager.MulticastLock? get() = multicastLock
     private var wakeLock: PowerManager.WakeLock? = null
 
-    private val video = VideoRenderer(onPictureSize = { w, h -> main.post { onPictureSize(w, h) } })
+    private val video = VideoRenderer(
+        codecFactory = videoCodecFactory,
+        onPictureSize = { w, h -> main.post { onPictureSize(w, h) } },
+    )
+    internal val videoForTest: VideoRenderer get() = video
     private val audio = AudioRenderer()
 
     // Mirror display attachment (main thread).
@@ -93,12 +97,21 @@ class ReceiverService : Service() {
     @Volatile private var cast: CastController? = null
     var castActive = false
         private set
+
+    /** Refreshes the playback snapshot; only scheduled while a cast is active. */
     private val castTicker = object : Runnable {
         override fun run() {
             cast?.refresh()
             main.postDelayed(this, CastController.REFRESH_INTERVAL_MS)
         }
     }
+
+    /**
+     * True once the fast start retries are exhausted and the service keeps retrying slowly. Main thread
+     * writes; cleared by a successful start, a network loss or a fresh network-triggered restart.
+     */
+    @Volatile var startFailed = false
+        private set
 
     // Network tracking (main thread).
     private var connectivity: ConnectivityManager? = null
@@ -114,6 +127,7 @@ class ReceiverService : Service() {
         // pending rename then fires on the next Ready. Network-triggered restarts always run.
         if (!networkRestartRequested && renamePending && isInSession()) return@Runnable
         startAttempt = 0
+        setStartFailed(false)
         restartNative()
     }
     private val retryRunnable = Runnable { restartNative() }
@@ -147,6 +161,7 @@ class ReceiverService : Service() {
                 networkRestartRequested = false
                 main.removeCallbacks(retryRunnable)
                 startGeneration++
+                setStartFailed(false)
                 dispatch(ReceiverEvent.NetworkLost)
                 resetMedia()
                 nativeExecutor.execute {
@@ -209,6 +224,7 @@ class ReceiverService : Service() {
     }
 
     private fun onStateChanged(old: ReceiverState, new: ReceiverState) {
+        if (destroyed) return // a late callback from the stopping native server must not re-post or launch anything
         updateWakeLock(new)
         getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(new))
         if (new is ReceiverState.Mirroring && old !is ReceiverState.Mirroring) launchActivity(MirrorActivity::class.java)
@@ -350,21 +366,40 @@ class ReceiverService : Service() {
             server.stop()
             val ok = server.start(name, mac, keyPath, true, listener)
             Log.i(TAG, "native start ok=$ok")
-            if (ok) dispatch(ReceiverEvent.Started) else main.post { if (generation == startGeneration) scheduleStartRetry() }
+            if (ok) {
+                main.post { if (generation == startGeneration) setStartFailed(false) }
+                dispatch(ReceiverEvent.Started)
+            } else {
+                main.post { if (generation == startGeneration) scheduleStartRetry() }
+            }
         }
     }
 
-    /** Main thread. A failed start (e.g. port still held after a rapid stop) is retried a few times. */
+    /**
+     * Main thread. A failed start (e.g. port still held after a rapid stop) is retried a few times
+     * quickly, then every [slowRetryDelayMs] for as long as a network exists, with [startFailed] set so
+     * the UI can say so.
+     */
     private fun scheduleStartRetry() {
         if (destroyed || currentNetwork == null) return // network gone: the next onAvailable restarts
+        main.removeCallbacks(retryRunnable)
         if (startAttempt >= MAX_START_RETRIES) {
-            Log.e(TAG, "native start failed; giving up after $startAttempt retries")
+            Log.e(TAG, "native start failed after $startAttempt fast retries; retrying every ${slowRetryDelayMs}ms")
+            setStartFailed(true)
+            main.postDelayed(retryRunnable, slowRetryDelayMs)
             return
         }
         startAttempt++
         Log.w(TAG, "native start failed; retry $startAttempt/$MAX_START_RETRIES in ${startRetryDelayMs}ms")
-        main.removeCallbacks(retryRunnable)
         main.postDelayed(retryRunnable, startRetryDelayMs)
+    }
+
+    private fun setStartFailed(value: Boolean) {
+        if (startFailed == value) return
+        startFailed = value
+        if (destroyed) return
+        getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(stateFlow.value))
+        notifyStateListeners()
     }
 
     /** Drops any decoder/audio/cast session (safe from any thread except where noted). */
@@ -410,13 +445,14 @@ class ReceiverService : Service() {
         return CastController(facade).apply {
             onActiveChanged = ::onCastActiveChanged
             cast = this
-            main.post(castTicker)
         }
     }
 
     private fun onCastActiveChanged(active: Boolean) {
         castActive = active
+        main.removeCallbacks(castTicker)
         if (active) {
+            main.post(castTicker)
             video.reset()
             audio.release()
             launchActivity(CastActivity::class.java)
@@ -445,17 +481,19 @@ class ReceiverService : Service() {
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT < 26) return
-        val channel = NotificationChannel(CHANNEL_ID, "Receiver", NotificationManager.IMPORTANCE_LOW)
+        val channel = NotificationChannel(CHANNEL_ID, getString(R.string.notification_channel), NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
     private fun buildNotification(s: ReceiverState): Notification {
-        val text = when (s) {
-            ReceiverState.Stopped -> "Starting or no network"
-            ReceiverState.Ready -> "Ready"
-            is ReceiverState.Mirroring -> "Mirroring"
-            is ReceiverState.Casting -> "Casting video"
-        }
+        val text = getString(
+            when (s) {
+                ReceiverState.Stopped -> if (startFailed) R.string.notification_failed else R.string.notification_stopped
+                ReceiverState.Ready -> R.string.status_ready
+                is ReceiverState.Mirroring -> R.string.status_mirroring
+                is ReceiverState.Casting -> R.string.status_casting
+            },
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle(getString(R.string.app_name))
@@ -505,6 +543,13 @@ class ReceiverService : Service() {
         override fun onVideoReset(type: Int) {
             Log.i(TAG, "onVideoReset type=$type")
             video.reset()
+            // Mirror TEARDOWN (stream 110) arrives without the RAOP connection closing, so no
+            // onConnectionClosed follows: end mirroring here (a cast or Ready state is left alone).
+            if (ResetType.endsMirror(type) && stateFlow.value is ReceiverState.Mirroring) {
+                audio.release()
+                main.post { pictureSize = null }
+                dispatch(ReceiverEvent.Closed(0))
+            }
             // RTP_TO_HLS_TEARDOWN: mirroring hands over to a cast (onHlsPlay follows).
             if (ResetType.handsOverToCast(type)) audio.release()
             // HLS session over (sender shutdown / EOS): release the cast.
@@ -574,6 +619,9 @@ class ReceiverService : Service() {
         internal var executorFactory: () -> ExecutorService = { Executors.newSingleThreadExecutor() }
         internal var restartDebounceMs = 1000L
         internal var startRetryDelayMs = 3000L
+        internal var slowRetryDelayMs = 20_000L
+        internal var videoCodecFactory: (android.media.MediaFormat, Surface) -> VideoRenderer.CodecHandle =
+            { f, s -> VideoRenderer.AndroidCodecHandle.create(f, s) }
         internal var sessionEndTimeoutMs = 3000L
 
         fun start(context: Context) {

@@ -321,7 +321,7 @@ static void cb_conn_feedback(void *cls) {
 
 static void cb_report_client_request(void *cls, char *deviceid, char *model, char *name, bool *admit) {
     UNUSED(cls);
-    LOGI("connection request from %s (%s) with deviceID = %s", name ? name : "?", model ? model : "?",
+    LOGD("connection request from %s (%s) with deviceID = %s", name ? name : "?", model ? model : "?",
          deviceid ? deviceid : "(no DeviceID)");
     *admit = true;
 }
@@ -445,7 +445,7 @@ static void cb_audio_set_volume(void *cls, float volume) {
 static void cb_on_video_play(void *cls, const char *location, const float start_position) {
     UNUSED(cls);
     if (!location) return;
-    LOGI("on_video_play: location = %s, start position %f", location, (double) start_position);
+    LOGD("on_video_play: location = %s, start position %f", location, (double) start_position);
     JNIEnv *env = listener_begin();
     if (!env) return;
     jstring url = new_string_utf8(env, location);
@@ -746,7 +746,9 @@ Java_com_tzuta_firetvmirror_nativebridge_AirPlayNative_start(JNIEnv *env, jobjec
     /* nohold = 1: a new client may take over from the current one */
     if (raop_init2(raop, 1, mac, keyfile)) {
         LOGE("raop_init2 failed");
-        /* as uxplay.cpp: raop_destroy() would assert on the NULL httpd */
+        /* As uxplay.cpp: raop_destroy() would assert on the NULL httpd, so a plain free() is used. That
+           leaks the logger and other raop_init internals; accepted because this path is a one-off at
+           startup and the process keeps running only if the caller retries (bounded by the service). */
         free(raop);
         goto out;
     }

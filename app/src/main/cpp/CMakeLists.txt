@@ -26,7 +26,9 @@ set(UXPLAY_DEFS
   STANDALONE __STDC_CONSTANT_MACROS __STDC_LIMIT_MACROS TARGET_POSIX _LINUX PIC
   _REENTRANT _LARGEFILE64_SOURCE _FILE_OFFSET_BITS=64
   NOHOLD PLIST_210 PLIST_230 OPENSSL_API_COMPAT=0x10101000L)
-set(UXPLAY_OPTS -O2 -fPIC -Wall)
+# Hardening: the vendored parser is network-exposed and release builds define NDEBUG (its assert()s vanish).
+set(HARDENING_OPTS -fstack-protector-strong -D_FORTIFY_SOURCE=2)
+set(UXPLAY_OPTS -O2 -fPIC -Wall ${HARDENING_OPTS})
 
 function(uxplay_static name)
   add_library(${name} STATIC ${ARGN})
@@ -65,7 +67,7 @@ target_link_libraries(uxairplay PUBLIC playfair fairplay_v2 mdnsd llhttp dep_pli
 # OpenSSL, libplist) stays local so --gc-sections can drop what the bridge doesn't reach.
 add_library(airplay SHARED bridge/airplay_jni.c)
 target_compile_definitions(airplay PRIVATE ${UXPLAY_DEFS})
-target_compile_options(airplay PRIVATE -O2 -fPIC -Wall -Wextra -fvisibility=hidden)
+target_compile_options(airplay PRIVATE -O2 -fPIC -Wall -Wextra -fvisibility=hidden ${HARDENING_OPTS})
 target_link_libraries(airplay PRIVATE uxairplay log)
 target_link_options(airplay PRIVATE
   -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/bridge/exports.map

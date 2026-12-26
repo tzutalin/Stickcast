@@ -71,6 +71,17 @@ class IdleActivityTest {
     }
 
     @Test
+    fun showsDistinctStatusWhenStartKeepsFailing() {
+        h.fake.startResult = false
+        val a = launch().get()
+        val status = a.findViewById<TextView>(R.id.idle_status)
+        h.makeReady() // network available; every native start fails
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(10_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertTrue(h.service.startFailed)
+        assertEquals("Receiver failed to start \u2014 retrying", status.s())
+    }
+
+    @Test
     fun settingsButtonIsFocusedAndOpensSettings() {
         val c = launch()
         val button = c.get().findViewById<Button>(R.id.idle_settings)
