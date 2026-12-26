@@ -5,10 +5,19 @@
     android:layout_height="match_parent"
     android:background="@color/background_dark">
 
-    <SurfaceView
-        android:id="@+id/spike_surface"
+    <!-- Letterboxes/pillarboxes the mirror surface to the decoded picture's aspect ratio. -->
+    <androidx.media3.ui.AspectRatioFrameLayout
+        android:id="@+id/mirror_aspect"
         android:layout_width="match_parent"
-        android:layout_height="match_parent" />
+        android:layout_height="match_parent"
+        android:background="#000000"
+        app:resize_mode="fit">
+
+        <SurfaceView
+            android:id="@+id/mirror_surface"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+    </androidx.media3.ui.AspectRatioFrameLayout>
 
     <!-- TEMPORARY (Task 7 moves casting into CastActivity): local HLS player, shown only during a cast. -->
     <androidx.media3.ui.PlayerView

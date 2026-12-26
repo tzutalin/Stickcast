@@ -8,14 +8,13 @@ import android.os.Looper
 import android.util.Log
 import android.view.SurfaceHolder
 import android.view.SurfaceView
-import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.tzuta.firetvmirror.R
 import com.tzuta.firetvmirror.nativebridge.AirPlayNative
@@ -24,7 +23,7 @@ import com.tzuta.firetvmirror.nativebridge.ResetType
 import com.tzuta.firetvmirror.media.AudioRenderer
 import com.tzuta.firetvmirror.media.CastController
 import com.tzuta.firetvmirror.media.ExoPlayerFacade
-import com.tzuta.firetvmirror.spike.SpikeVideoDecoder
+import com.tzuta.firetvmirror.media.VideoRenderer
 import java.util.concurrent.Executors
 
 /** Phase-0 spike screen (temporary): AirPlay receiver feeding a raw MediaCodec. */
@@ -32,7 +31,8 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var status: TextView
     private var multicastLock: WifiManager.MulticastLock? = null
     private lateinit var surfaceView: SurfaceView
-    private val decoder = SpikeVideoDecoder { w, h -> runOnUiThread { fitSurface(w, h) } }
+    private lateinit var aspectFrame: AspectRatioFrameLayout
+    private val decoder = VideoRenderer(onPictureSize = { w, h -> main.post { setPictureAspect(w, h) } })
     private val audio = AudioRenderer() // TEMPORARY: Task 7 moves this into ReceiverService
     private val main = Handler(Looper.getMainLooper())
 
@@ -56,7 +56,8 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_idle)
         status = findViewById(R.id.spike_status)
-        surfaceView = findViewById(R.id.spike_surface)
+        surfaceView = findViewById(R.id.mirror_surface)
+        aspectFrame = findViewById(R.id.mirror_aspect)
         surfaceView.holder.addCallback(this)
         playerView = findViewById(R.id.cast_player)
         exoFacade = ExoPlayerFacade(ExoPlayer.Builder(this).build()) { e -> main.post { cast.onPlayerError(e) } }
@@ -68,7 +69,7 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     /** Main thread. Shows the PlayerView instead of the mirror surface (or back). */
     private fun showCast(active: Boolean) {
         playerView.visibility = if (active) View.VISIBLE else View.GONE
-        surfaceView.visibility = if (active) View.INVISIBLE else View.VISIBLE
+        aspectFrame.visibility = if (active) View.INVISIBLE else View.VISIBLE
         if (active) {
             decoder.reset()
             audio.release()
@@ -96,18 +97,10 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         return super.onKeyDown(keyCode, event)
     }
 
-    /** Letterbox/pillarbox the surface so the picture keeps its aspect ratio. */
-    private fun fitSurface(videoW: Int, videoH: Int) {
-        val parent = surfaceView.parent as View
-        val pw = parent.width
-        val ph = parent.height
-        if (pw == 0 || ph == 0) return
-        val scale = minOf(pw.toFloat() / videoW, ph.toFloat() / videoH)
-        val lp = FrameLayout.LayoutParams(
-            Math.round(videoW * scale), Math.round(videoH * scale), Gravity.CENTER,
-        )
-        Log.i(TAG, "fit ${videoW}x$videoH into ${pw}x$ph -> ${lp.width}x${lp.height}")
-        surfaceView.layoutParams = lp
+    /** Main thread. Letterbox/pillarbox the surface to the displayed (cropped) picture size. */
+    private fun setPictureAspect(w: Int, h: Int) {
+        Log.i(TAG, "picture ${w}x$h")
+        aspectFrame.setAspectRatio(w.toFloat() / h)
     }
 
     override fun onStart() {
@@ -211,7 +204,7 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
 
         override fun onVideoData(data: ByteArray, ptsUs: Long) {
-            decoder.onData(data, ptsUs)
+            decoder.queue(data, ptsUs)
         }
 
         override fun onVideoReset(type: Int) {
