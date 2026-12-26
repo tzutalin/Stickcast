@@ -516,6 +516,36 @@ class ReceiverServiceTest {
     }
 
     @Test
+    fun renameRestartsNativeOnceWithSanitizedName() {
+        ready()
+        service.rename("  Living.Room\n TV ")
+        service.rename("  Living.Room\n TV ") // same effective name again: still one restart
+        advance(500)
+        assertTrue(fake.calls.isEmpty())
+        advance(1000)
+        assertEquals(listOf("stop", "start:LivingRoom TV"), fake.calls)
+        assertEquals(ReceiverState.Ready, service.state.value)
+        assertEquals("LivingRoom TV", AppSettings.from(context).receiverName)
+    }
+
+    @Test
+    fun renameToSameNameDoesNotRestart() {
+        ready()
+        service.rename(AppSettings.from(context).receiverName)
+        advance(3000)
+        assertTrue(fake.calls.isEmpty())
+    }
+
+    @Test
+    fun rapidRenamesRestartOnceWithLastName() {
+        ready()
+        service.rename("One")
+        service.rename("Two")
+        advance(1500)
+        assertEquals(listOf("stop", "start:Two"), fake.calls)
+    }
+
+    @Test
     fun bootReceiverRespectsSetting() {
         val settings = AppSettings.from(context)
         val boot = Intent(Intent.ACTION_BOOT_COMPLETED)

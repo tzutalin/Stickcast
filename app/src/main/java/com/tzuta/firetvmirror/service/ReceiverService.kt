@@ -264,6 +264,18 @@ class ReceiverService : Service() {
 
     // ---- native server ----
 
+    /**
+     * Main thread. Stores the (sanitized) receiver name and, if it changed, re-announces under the new
+     * name through the debounced restart path. Without a network the next onAvailable restart picks it up.
+     */
+    fun rename(newName: String) {
+        if (destroyed) return
+        val settings = AppSettings.from(this)
+        val before = settings.receiverName
+        settings.receiverName = newName
+        if (settings.receiverName != before && currentNetwork != null) scheduleRestart()
+    }
+
     /** Main thread. Debounced so a burst of network callbacks causes one stop+start. */
     private fun scheduleRestart() {
         startGeneration++

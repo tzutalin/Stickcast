@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/background_dark"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="48dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/settings_title"
+            android:textColor="@color/text_primary"
+            android:textSize="36sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="32dp"
+            android:labelFor="@+id/settings_name"
+            android:text="@string/settings_name_label"
+            android:textColor="@color/text_secondary"
+            android:textSize="20sp" />
+
+        <EditText
+            android:id="@+id/settings_name"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:autofillHints="name"
+            android:background="@drawable/focus_bg"
+            android:focusable="true"
+            android:imeOptions="actionDone"
+            android:importantForAutofill="no"
+            android:inputType="text"
+            android:maxLength="63"
+            android:maxLines="1"
+            android:padding="12dp"
+            android:textColor="@color/text_primary"
+            android:textSize="24sp">
+
+            <requestFocus />
+        </EditText>
+
+        <Button
+            android:id="@+id/settings_save"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/focus_bg"
+            android:focusable="true"
+            android:minWidth="240dp"
+            android:padding="12dp"
+            android:text="@string/settings_save"
+            android:textColor="@color/text_primary"
+            android:textSize="22sp" />
+
+        <TextView
+            android:id="@+id/settings_saved"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/settings_saved"
+            android:textColor="@color/accent"
+            android:textSize="20sp"
+            android:visibility="invisible" />
+
+        <CheckBox
+            android:id="@+id/settings_boot"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:background="@drawable/focus_bg"
+            android:focusable="true"
+            android:padding="12dp"
+            android:text="@string/settings_boot"
+            android:textColor="@color/text_primary"
+            android:textSize="22sp" />
+
+        <Button
+            android:id="@+id/settings_licenses"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:background="@drawable/focus_bg"
+            android:focusable="true"
+            android:minWidth="240dp"
+            android:padding="12dp"
+            android:text="@string/settings_licenses"
+            android:textColor="@color/text_primary"
+            android:textSize="22sp" />
+    </LinearLayout>
+</ScrollView>

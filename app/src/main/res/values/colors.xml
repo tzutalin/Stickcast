@@ -2,5 +2,8 @@
 <resources>
     <color name="background_dark">#121212</color>
     <color name="text_primary">#FFFFFF</color>
+    <color name="text_secondary">#B0BEC5</color>
     <color name="accent">#26A69A</color>
+    <color name="button_idle">#2A2A2A</color>
+    <color name="button_focused">#26A69A</color>
 </resources>

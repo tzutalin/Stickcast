@@ -1,0 +1,135 @@
+OPEN-SOURCE LICENSES
+
+This app (Laura FireTV AirScreen) is free software licensed under the GNU
+General Public License, version 3 (GPL-3.0), because it includes and is derived
+from UxPlay (GPL-3.0). The full text of the GPL-3.0 is at
+https://www.gnu.org/licenses/gpl-3.0.txt
+Source code: available on request.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+"AirPlay" and "Apple" are trademarks of Apple Inc. This app is not affiliated
+with or endorsed by Apple Inc.
+
+
+==============================================================================
+UxPlay (GPL-3.0)
+==============================================================================
+https://github.com/FDH2/UxPlay
+Vendored from commit 026f9ba0a59d41002958e32f594c50d4be12c687 (1.74-experimental).
+Licensed under the GNU General Public License, version 3 or later, as stated
+in the upstream LICENSE file. A local patch (mDNS host name on Android) is
+listed in the source tree under app/src/main/cpp/uxplay-patches.
+
+Copyright lines in the vendored source files:
+
+  Copyright (C) 2011-2012 Juho Vähä-Herttua  (LGPL-2.1+)
+  Copyright (C) 2012, 2018 Juho Vähä-Herttua
+  Copyright (c) 2019 dsafa22
+  Copyright (C) 2019 Florian Draschbacher
+  Copyright (C) 2020 Jaslo Ziska
+  Copyright (c) 2022, 2024 fduncanh (F. Duncanh)
+  Copyright (C) 2026 Omar Roth      (lib/fairplay_v2, lib/fairplay_playfair.c; LGPL-2.1+)
+  Copyright (C) 2026 kgbook         (lib/mdnsd; LGPL-2.1+)
+
+Parts of UxPlay under lib/ are licensed under the GNU Lesser General Public
+License, version 2.1 or later (https://www.gnu.org/licenses/lgpl-2.1.txt).
+
+lib/playfair (FairPlay support code) is licensed under GPL-3.0; see
+lib/playfair/LICENSE.md in the source tree.
+
+lib/srp.c (Secure Remote Password) is MIT licensed:
+  Copyright (c) 2010 Tom Cocagne. All rights reserved.
+  Copyright (c) 2013 Tom Cocagne
+  https://github.com/cocagne/csrp
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+
+==============================================================================
+llhttp (MIT) - bundled with UxPlay
+==============================================================================
+This software is licensed under the MIT License.
+
+Copyright Fedor Indutny, 2018.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+==============================================================================
+OpenSSL 3.5 (Apache-2.0)
+==============================================================================
+https://www.openssl.org
+Statically linked (libcrypto), built from the OpenSSL 3.5.10 release.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+Copyright (c) The OpenSSL Project Authors.
+
+
+==============================================================================
+libplist (LGPL-2.1)
+==============================================================================
+https://github.com/libimobiledevice/libplist
+Statically linked, built from libplist 2.9.0.
+Licensed under the GNU Lesser General Public License, version 2.1:
+https://www.gnu.org/licenses/lgpl-2.1.txt
+The complete corresponding source of this app, including the means to relink
+against a modified libplist, is available as stated at the top of this notice.
+
+
+==============================================================================
+AndroidX Media3 / ExoPlayer (Apache-2.0)
+==============================================================================
+https://github.com/androidx/media
+Copyright (c) The Android Open Source Project.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+
+
+==============================================================================
+AndroidX libraries (Apache-2.0)
+==============================================================================
+AppCompat, Core and related AndroidX libraries.
+Copyright (c) The Android Open Source Project.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+
+
+==============================================================================
+Kotlin and kotlinx.coroutines (Apache-2.0)
+==============================================================================
+https://kotlinlang.org
+Copyright (c) JetBrains s.r.o. and Kotlin Programming Language contributors.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
