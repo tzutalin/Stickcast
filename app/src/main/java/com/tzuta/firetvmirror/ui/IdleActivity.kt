@@ -20,6 +20,7 @@ import androidx.media3.ui.PlayerView
 import com.tzuta.firetvmirror.R
 import com.tzuta.firetvmirror.nativebridge.AirPlayNative
 import com.tzuta.firetvmirror.nativebridge.DeviceIdentity
+import com.tzuta.firetvmirror.nativebridge.ResetType
 import com.tzuta.firetvmirror.media.AudioRenderer
 import com.tzuta.firetvmirror.media.CastController
 import com.tzuta.firetvmirror.media.ExoPlayerFacade
@@ -193,8 +194,11 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         override fun onConnectionClosed(reason: Int) {
             Log.i(TAG, "onConnectionClosed reason=$reason")
+            // decoder.reset() only posts to the decoder thread and audio.release() is non-blocking
+            // and thread-safe, so both are safe from native threads (showCast on main uses them too).
             decoder.reset()
             audio.release() // reusable: next onAudioFormat restarts it
+            Log.i(TAG, "connection closed (reason=$reason): stopping cast if active")
             main.post { cast.stop() }
             showOverlay(true)
             setStatus(readyText())
@@ -215,7 +219,9 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
             decoder.reset()
             // RTP_TO_HLS_TEARDOWN (5): mirroring is handing over to a cast. The PlayerView is
             // shown by onHlsPlay; mirror audio is released there too (showCast).
-            if (type == RESET_TYPE_RTP_TO_HLS_TEARDOWN) audio.release()
+            if (ResetType.handsOverToCast(type)) audio.release()
+            // HLS session over (sender shutdown / EOS): release the cast; ENDED stays latched until then.
+            if (ResetType.endsCast(type)) main.post { cast.stop() }
         }
 
         override fun onAudioFormat(ct: Int, samplesPerFrame: Int) {
@@ -263,6 +269,5 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private companion object {
         const val TAG = "Spike"
-        const val RESET_TYPE_RTP_TO_HLS_TEARDOWN = 5 // reset_type_t in uxplay lib/raop.h
     }
 }

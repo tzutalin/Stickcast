@@ -9,17 +9,23 @@ import android.util.Log
  * [playbackInfo] is read from UxPlay's native threads and returns a snapshot refreshed by
  * [refresh]; the host calls [refresh] every [REFRESH_INTERVAL_MS].
  */
-class CastController(private val player: PlayerFacade) {
+class CastController(
+    private val player: PlayerFacade,
+    private val logError: (message: String, error: Throwable?) -> Unit = { m, t -> Log.e(TAG, m, t) },
+) {
     /** Called on the main thread when a cast starts (true) or ends/fails/stops (false). */
     var onActiveChanged: ((Boolean) -> Unit)? = null
 
     private var active = false
     private var ended = false // finished, failed, or ended locally: report negative duration
-    private var snapshot: FloatArray = ZERO
 
     @Volatile
     private var published: FloatArray = ZERO
 
+    /**
+     * Starts (or, if a cast is already active, replaces - e.g. YouTube ad switch) the media.
+     * Clears any latched ENDED state.
+     */
     fun play(url: String, startSec: Float) {
         ended = false
         player.setMediaItem(url)
@@ -36,6 +42,7 @@ class CastController(private val player: PlayerFacade) {
         refresh()
     }
 
+    /** r > 0 plays, otherwise pauses. After ENDED this just calls play(): there is no restart-from-0 semantics. */
     fun rate(r: Float) {
         if (!active) return
         if (r > 0f) player.play() else player.pause()
@@ -67,11 +74,15 @@ class CastController(private val player: PlayerFacade) {
     }
 
     fun onPlayerError(error: Throwable) {
-        Log.e(TAG, "player error", error)
+        logError("player error", error)
         endLocally()
     }
 
-    /** Recomputes the snapshot returned by [playbackInfo]. Main thread. */
+    /**
+     * Recomputes the snapshot returned by [playbackInfo]. Main thread. Commands ([play], [scrub], [rate],
+     * [stop], [endLocally]) refresh immediately; otherwise the native thread may see a snapshot up to
+     * [REFRESH_INTERVAL_MS] old (e.g. position while playing), which only ever lags behind the player.
+     */
     fun refresh() {
         published = compute()
     }
@@ -80,19 +91,23 @@ class CastController(private val player: PlayerFacade) {
     fun playbackInfo(): FloatArray = published.copyOf()
 
     private fun compute(): FloatArray {
+        if (!ended && active && player.state == PlayerFacade.State.ENDED) ended = true // latch until stop()/play()
         if (ended) return ENDED
         if (!active) return ZERO
         val state = player.state
-        if (state == PlayerFacade.State.ENDED) return ENDED
         if (state == PlayerFacade.State.IDLE) return ZERO
-        val posSec = (player.positionMs.coerceAtLeast(0L)) / 1000f
+        val posSec = player.positionMs.coerceAtLeast(0L) / 1000f
+        val knownDurationMs = player.durationMs
         val durSec = when {
-            // Live/unknown: the bridge only marks ready_to_play when duration > 0, so
-            // advertise a window that always extends past the current position.
-            player.isLive || player.durationMs <= 0L -> {
-                if (player.isLive) posSec + LIVE_HEADROOM_SEC else return ZERO
+            // Live: the bridge only marks ready_to_play when duration > 0, so advertise a
+            // window that always extends past the current position.
+            player.isLive -> posSec + LIVE_HEADROOM_SEC
+            knownDurationMs > 0L -> {
+                // Still buffering from the start: not ready, don't let the sender show 0:00 / duration.
+                if (state == PlayerFacade.State.BUFFERING && posSec == 0f) return ZERO
+                knownDurationMs / 1000f
             }
-            else -> player.durationMs / 1000f
+            else -> return ZERO // duration unknown yet
         }
         return floatArrayOf(durSec, posSec, if (player.playWhenReady) 1f else 0f)
     }
@@ -110,4 +125,11 @@ class CastController(private val player: PlayerFacade) {
         private val ZERO = floatArrayOf(0f, 0f, 0f)
         private val ENDED = floatArrayOf(-1f, 0f, 0f)
     }
+}
+
+/** Pure URL helpers for choosing the media source type. */
+object CastMedia {
+    /** True when the URL path (ignoring query/fragment) ends with .m3u8; otherwise let the player infer the type. */
+    fun isHls(url: String): Boolean =
+        url.substringBefore('#').substringBefore('?').endsWith(".m3u8", ignoreCase = true)
 }

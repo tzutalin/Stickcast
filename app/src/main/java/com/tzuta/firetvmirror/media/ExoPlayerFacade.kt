@@ -1,10 +1,12 @@
 package com.tzuta.firetvmirror.media
 
+import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 
 /** [PlayerFacade] backed by ExoPlayer (HLS). Main thread only. */
@@ -14,7 +16,12 @@ class ExoPlayerFacade(
 ) : PlayerFacade {
     init {
         exo.addListener(object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) = onError(error)
+            override fun onPlayerError(error: PlaybackException) {
+                if (generateSequence<Throwable>(error) { it.cause }.any { it is HttpDataSource.CleartextNotPermittedException }) {
+                    Log.e(TAG, "cleartext http:// URL blocked (only localhost may use plain HTTP): $currentUrl")
+                }
+                onError(error)
+            }
         })
     }
 
@@ -30,8 +37,14 @@ class ExoPlayerFacade(
     override val positionMs get() = exo.currentPosition
     override val isLive get() = exo.isCurrentMediaItemLive || exo.isCurrentMediaItemDynamic
 
+    private var currentUrl: String? = null
+
+    /** Only .m3u8 URLs are forced to HLS; others (progressive MP4 from direct-URL senders) are inferred. */
     override fun setMediaItem(url: String) {
-        exo.setMediaItem(MediaItem.Builder().setUri(url).setMimeType(MimeTypes.APPLICATION_M3U8).build())
+        currentUrl = url
+        val item = MediaItem.Builder().setUri(url)
+        if (CastMedia.isHls(url)) item.setMimeType(MimeTypes.APPLICATION_M3U8)
+        exo.setMediaItem(item.build())
     }
 
     override fun prepare() = exo.prepare()
@@ -45,4 +58,8 @@ class ExoPlayerFacade(
     }
 
     fun release() = exo.release()
+
+    private companion object {
+        const val TAG = "ExoPlayerFacade"
+    }
 }

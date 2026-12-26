@@ -24,7 +24,8 @@ class CastControllerTest {
     }
 
     private val player = FakePlayer()
-    private val controller = CastController(player)
+    private val errors = mutableListOf<String>()
+    private val controller = CastController(player) { m, _ -> errors += m }
 
     @Test
     fun playSeeksToStart() {
@@ -141,5 +142,115 @@ class CastControllerTest {
         assertEquals(0f, controller.playbackInfo()[2], 0f)
         controller.togglePause()
         assertEquals(1f, controller.playbackInfo()[2], 0f)
+    }
+
+    private fun ready(durationMs: Long = 60_000, positionMs: Long = 0) {
+        player.state = PlayerFacade.State.READY
+        player.durationMs = durationMs
+        player.positionMs = positionMs
+    }
+
+    @Test
+    fun playWhileActiveReplacesMedia() {
+        var changes = 0
+        controller.onActiveChanged = { changes++ }
+        controller.play("a", 0f)
+        controller.play("b", 5f)
+        assertEquals(1, changes)
+        assertEquals(listOf("setMediaItem(a)", "prepare", "play", "setMediaItem(b)", "prepare", "seekTo(5000)", "play"), player.calls)
+    }
+
+    @Test
+    fun scrubAndRateIgnoredWhenInactive() {
+        controller.scrub(10f)
+        controller.rate(1f)
+        controller.rate(0f)
+        controller.togglePause()
+        assertTrue(player.calls.isEmpty())
+    }
+
+    @Test
+    fun bufferingWithKnownDurationAtZeroIsNotReady() {
+        controller.play("u", 0f)
+        player.state = PlayerFacade.State.BUFFERING
+        player.durationMs = 60_000
+        player.positionMs = 0
+        controller.refresh()
+        assertArrayEquals(floatArrayOf(0f, 0f, 0f), controller.playbackInfo(), 0f)
+        player.positionMs = 4_000 // rebuffering mid-stream is still reported
+        controller.refresh()
+        assertEquals(60f, controller.playbackInfo()[0], 0f)
+    }
+
+    @Test
+    fun endedLatchesUntilPlay() {
+        controller.play("a", 0f)
+        player.state = PlayerFacade.State.ENDED
+        controller.refresh()
+        player.state = PlayerFacade.State.READY // e.g. a late scrub: still reported ended
+        ready()
+        controller.refresh()
+        assertTrue(controller.playbackInfo()[0] < 0f)
+        controller.play("b", 0f)
+        ready(positionMs = 1_000)
+        controller.refresh()
+        assertArrayEquals(floatArrayOf(60f, 1f, 1f), controller.playbackInfo(), 0f)
+    }
+
+    @Test
+    fun stopAfterNaturalEndedClearsEverything() {
+        var active = false
+        controller.onActiveChanged = { active = it }
+        controller.play("a", 0f)
+        player.state = PlayerFacade.State.ENDED
+        controller.refresh()
+        assertTrue(controller.playbackInfo()[0] < 0f)
+        controller.stop()
+        assertFalse(active)
+        assertArrayEquals(floatArrayOf(0f, 0f, 0f), controller.playbackInfo(), 0f)
+    }
+
+    @Test
+    fun startZeroDoesNotSeek() {
+        controller.play("a", 0f)
+        assertFalse(player.calls.any { it.startsWith("seekTo") })
+    }
+
+    @Test
+    fun rateOnEndedJustPlays() {
+        controller.play("a", 0f)
+        player.state = PlayerFacade.State.ENDED
+        controller.refresh()
+        controller.rate(1f)
+        assertEquals("play", player.calls.last())
+        assertFalse(player.calls.any { it.startsWith("seekTo") })
+    }
+
+    @Test
+    fun commandsRefreshSnapshotImmediately() {
+        controller.play("a", 0f)
+        ready()
+        controller.refresh()
+        controller.scrub(30f)
+        assertEquals(30f, controller.playbackInfo()[1], 0f)
+        controller.rate(0f)
+        assertEquals(0f, controller.playbackInfo()[2], 0f)
+    }
+
+    @Test
+    fun playerErrorIsLoggedViaInjectedLogger() {
+        controller.play("a", 0f)
+        controller.onPlayerError(RuntimeException("x"))
+        assertEquals(listOf("player error"), errors)
+    }
+
+    @Test
+    fun mimeSelection() {
+        assertTrue(CastMedia.isHls("http://localhost:7000/master.m3u8"))
+        assertTrue(CastMedia.isHls("http://localhost:7000/master.M3U8?token=a.mp4"))
+        assertTrue(CastMedia.isHls("https://h/x.m3u8#frag"))
+        assertFalse(CastMedia.isHls("https://h/video.mp4"))
+        assertFalse(CastMedia.isHls("https://h/video.mp4?playlist=x.m3u8"))
+        assertFalse(CastMedia.isHls("https://h/stream"))
     }
 }
