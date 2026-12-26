@@ -109,7 +109,13 @@ class ReceiverService : Service() {
     /** Bumped by every restart request; a start-failure report from an older generation is stale. */
     private var startGeneration = 0
     @Volatile private var destroyed = false
-    private val restartRunnable = Runnable { startAttempt = 0; restartNative() }
+    private val restartRunnable = Runnable {
+        // A rename-only restart must not drop a session that started inside the debounce window; the
+        // pending rename then fires on the next Ready. Network-triggered restarts always run.
+        if (!networkRestartRequested && renamePending && isInSession()) return@Runnable
+        startAttempt = 0
+        restartNative()
+    }
     private val retryRunnable = Runnable { restartNative() }
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -138,6 +144,7 @@ class ReceiverService : Service() {
                 currentNetwork = null
                 currentIpv4 = null
                 main.removeCallbacks(restartRunnable)
+                networkRestartRequested = false
                 main.removeCallbacks(retryRunnable)
                 startGeneration++
                 dispatch(ReceiverEvent.NetworkLost)
@@ -205,7 +212,7 @@ class ReceiverService : Service() {
         updateWakeLock(new)
         getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(new))
         if (new is ReceiverState.Mirroring && old !is ReceiverState.Mirroring) launchActivity(MirrorActivity::class.java)
-        if (new == ReceiverState.Ready && renamePending && currentNetwork != null) scheduleRestart()
+        if (new == ReceiverState.Ready && renamePending && currentNetwork != null) scheduleRestart(renameOnly = true)
         notifyStateListeners()
     }
 
@@ -289,16 +296,16 @@ class ReceiverService : Service() {
         val before = settings.receiverName
         settings.receiverName = newName
         val after = settings.receiverName
-        val inSession = stateFlow.value.let { it is ReceiverState.Mirroring || it is ReceiverState.Casting }
+        val inSession = isInSession()
         return when {
             inSession -> {
                 // Compare with the name the running server announces, so a revert cancels the pending restart.
                 renamePending = after != announcedName
                 if (renamePending) RenameResult.Deferred else RenameResult.Unchanged
             }
-            after == before -> RenameResult.Unchanged
+            after == before && after == announcedName -> RenameResult.Unchanged
             else -> {
-                if (currentNetwork != null) scheduleRestart()
+                if (currentNetwork != null) scheduleRestart(renameOnly = true)
                 RenameResult.Applied
             }
         }
@@ -307,11 +314,17 @@ class ReceiverService : Service() {
     /** Main thread. Name changed during a session; restart once the session is over. */
     private var renamePending = false
 
+    /** Main thread. A network-triggered restart is queued; cleared by [restartNative]. */
+    private var networkRestartRequested = false
+
+    private fun isInSession() = stateFlow.value.let { it is ReceiverState.Mirroring || it is ReceiverState.Casting }
+
     /** Main thread. The name the native server was last started with. */
     private var announcedName: String? = null
 
     /** Main thread. Debounced so a burst of network callbacks causes one stop+start. */
-    private fun scheduleRestart() {
+    private fun scheduleRestart(renameOnly: Boolean = false) {
+        if (!renameOnly) networkRestartRequested = true
         startGeneration++
         main.removeCallbacks(restartRunnable)
         main.removeCallbacks(retryRunnable)
@@ -332,6 +345,7 @@ class ReceiverService : Service() {
         val name = settings.receiverName
         announcedName = name
         renamePending = false
+        networkRestartRequested = false
         nativeExecutor.execute {
             server.stop()
             val ok = server.start(name, mac, keyPath, true, listener)

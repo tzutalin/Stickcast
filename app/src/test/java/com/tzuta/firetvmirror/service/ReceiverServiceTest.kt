@@ -605,6 +605,47 @@ class ReceiverServiceTest {
     }
 
     @Test
+    fun deferredRestartSkippedWhenNewSessionStartsInsideDebounce() {
+        ready()
+        enterMirroring()
+        fake.calls.clear()
+        service.rename("Late Name")
+        nativeListener.onConnectionClosed(0) // Ready: restart scheduled, debounce running
+        advance(500)
+        enterMirroring() // sender reconnects before the debounce fires
+        advance(2000)
+        assertTrue("restart must not drop the new session", fake.calls.isEmpty())
+        assertTrue(service.state.value is ReceiverState.Mirroring)
+
+        nativeListener.onConnectionClosed(0) // pending rename still applies on the next Ready
+        advance(1500)
+        assertEquals(listOf("stop", "start:Late Name"), fake.calls)
+    }
+
+    @Test
+    fun networkRestartStillFiresDuringSessionWithPendingRename() {
+        val cb = callback()
+        cb.onAvailable(network)
+        cb.onLinkPropertiesChanged(network, props("192.168.1.10"))
+        advance(1500)
+        enterMirroring()
+        fake.calls.clear()
+        service.rename("Net Name")
+        cb.onLinkPropertiesChanged(network, props("192.168.1.20"))
+        advance(1500)
+        assertEquals(listOf("stop", "start:Net Name"), fake.calls)
+    }
+
+    @Test
+    fun renameInReadyRestartsWhenNameWasNeverAnnounced() {
+        ready()
+        AppSettings.from(context).receiverName = "Unannounced" // stored but never started under it
+        assertEquals(RenameResult.Applied, service.rename("Unannounced"))
+        advance(1500)
+        assertEquals(listOf("stop", "start:Unannounced"), fake.calls)
+    }
+
+    @Test
     fun renameWhileReadyAppliesImmediately() {
         ready()
         assertEquals(RenameResult.Applied, service.rename("Now"))
