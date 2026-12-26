@@ -6,8 +6,10 @@ import android.os.Bundle
 import android.util.Log
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.tzuta.firetvmirror.R
@@ -20,7 +22,8 @@ import java.util.concurrent.Executors
 class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var status: TextView
     private var multicastLock: WifiManager.MulticastLock? = null
-    private val decoder = SpikeVideoDecoder()
+    private lateinit var surfaceView: SurfaceView
+    private val decoder = SpikeVideoDecoder { w, h -> runOnUiThread { fitSurface(w, h) } }
     private val nativeExecutor = Executors.newSingleThreadExecutor()
 
     // Log each callback type once.
@@ -31,7 +34,22 @@ class IdleActivity : AppCompatActivity(), SurfaceHolder.Callback {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_idle)
         status = findViewById(R.id.spike_status)
-        findViewById<SurfaceView>(R.id.spike_surface).holder.addCallback(this)
+        surfaceView = findViewById(R.id.spike_surface)
+        surfaceView.holder.addCallback(this)
+    }
+
+    /** Letterbox/pillarbox the surface so the picture keeps its aspect ratio. */
+    private fun fitSurface(videoW: Int, videoH: Int) {
+        val parent = surfaceView.parent as View
+        val pw = parent.width
+        val ph = parent.height
+        if (pw == 0 || ph == 0) return
+        val scale = minOf(pw.toFloat() / videoW, ph.toFloat() / videoH)
+        val lp = FrameLayout.LayoutParams(
+            Math.round(videoW * scale), Math.round(videoH * scale), Gravity.CENTER,
+        )
+        Log.i(TAG, "fit ${videoW}x$videoH into ${pw}x$ph -> ${lp.width}x${lp.height}")
+        surfaceView.layoutParams = lp
     }
 
     override fun onStart() {

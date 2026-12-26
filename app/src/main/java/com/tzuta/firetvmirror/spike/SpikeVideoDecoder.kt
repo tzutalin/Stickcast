@@ -15,7 +15,10 @@ import java.util.concurrent.TimeUnit
  * Independent of the surface lifetime: SPS+PPS is cached so the codec can (re)start
  * whenever a surface and parameters are both available.
  */
-class SpikeVideoDecoder {
+class SpikeVideoDecoder(
+    /** Called on the decoder thread with the displayed (cropped) picture size. */
+    private val onPictureSize: (width: Int, height: Int) -> Unit = { _, _ -> },
+) {
     private val thread = HandlerThread("spike-video").apply { start() }
     private val handler = Handler(thread.looper)
 
@@ -173,10 +176,26 @@ class SpikeVideoDecoder {
                     c.releaseOutputBuffer(idx, true)
                     countFrame()
                 }
-                idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED ->
-                    Log.i(TAG, "output format ${c.outputFormat}")
+                idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    val f = c.outputFormat
+                    Log.i(TAG, "output format $f")
+                    reportPictureSize(f)
+                }
                 else -> return
             }
+        }
+    }
+
+    private fun reportPictureSize(f: MediaFormat) {
+        val hasCrop = f.containsKey(KEY_CROP_LEFT) && f.containsKey(KEY_CROP_RIGHT) &&
+            f.containsKey(KEY_CROP_TOP) && f.containsKey(KEY_CROP_BOTTOM)
+        val w = if (hasCrop) f.getInteger(KEY_CROP_RIGHT) - f.getInteger(KEY_CROP_LEFT) + 1
+        else f.getInteger(MediaFormat.KEY_WIDTH)
+        val h = if (hasCrop) f.getInteger(KEY_CROP_BOTTOM) - f.getInteger(KEY_CROP_TOP) + 1
+        else f.getInteger(MediaFormat.KEY_HEIGHT)
+        if (w > 0 && h > 0) {
+            Log.i(TAG, "picture size ${w}x$h")
+            onPictureSize(w, h)
         }
     }
 
@@ -205,6 +224,11 @@ class SpikeVideoDecoder {
     companion object {
         private const val TAG = "Spike"
         private const val MIME = "video/avc"
+        // MediaFormat crop keys are public only from API 33; the strings are stable.
+        private const val KEY_CROP_LEFT = "crop-left"
+        private const val KEY_CROP_RIGHT = "crop-right"
+        private const val KEY_CROP_TOP = "crop-top"
+        private const val KEY_CROP_BOTTOM = "crop-bottom"
         private const val MAX_INPUT_SIZE = 1_048_576
         private const val DRAIN_INTERVAL_MS = 5L
         private const val MIN_RESTART_INTERVAL_MS = 500L
