@@ -10,6 +10,9 @@ import com.tzuta.firetvmirror.nativebridge.AirPlayNative
 interface NativeServer {
     fun start(name: String, macAddress: String, keyFilePath: String, hlsEnabled: Boolean, listener: AirPlayNative.Listener): Boolean
     fun stop()
+
+    /** Drops the connected sender(s) but keeps the server running. Same thread rule as [stop]. */
+    fun disconnect()
 }
 
 class AirPlayNativeServer : NativeServer {
@@ -24,6 +27,14 @@ class AirPlayNativeServer : NativeServer {
     override fun stop() {
         try {
             AirPlayNative.stop()
+        } catch (e: LinkageError) {
+            Log.e(TAG, "native library unavailable", e)
+        }
+    }
+
+    override fun disconnect() {
+        try {
+            AirPlayNative.disconnectClients()
         } catch (e: LinkageError) {
             Log.e(TAG, "native library unavailable", e)
         }

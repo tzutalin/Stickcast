@@ -808,6 +808,19 @@ Java_com_tzuta_firetvmirror_nativebridge_AirPlayNative_stop(JNIEnv *env, jobject
     pthread_mutex_unlock(&g_lifecycle_lock);
 }
 
+/* Drops every connected sender (marks all known connections pending_remove, the same call UxPlay's NOHOLD
+ * path makes). The server and mDNS stay up; conn_destroy then reports onConnectionClosed. */
+EXPORT JNIEXPORT void JNICALL
+Java_com_tzuta_firetvmirror_nativebridge_AirPlayNative_disconnectClients(JNIEnv *env, jobject thiz) {
+    UNUSED(env); UNUSED(thiz);
+    pthread_mutex_lock(&g_lifecycle_lock);
+    if (g_raop) {
+        raop_remove_known_connections(g_raop);
+        LOGI("disconnecting clients");
+    }
+    pthread_mutex_unlock(&g_lifecycle_lock);
+}
+
 EXPORT JNIEXPORT jboolean JNICALL
 Java_com_tzuta_firetvmirror_nativebridge_AirPlayNative_isRunning(JNIEnv *env, jobject thiz) {
     UNUSED(env); UNUSED(thiz);

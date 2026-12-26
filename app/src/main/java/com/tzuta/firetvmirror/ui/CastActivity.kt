@@ -4,6 +4,8 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import com.tzuta.firetvmirror.R
 import com.tzuta.firetvmirror.service.ReceiverService
@@ -12,8 +14,9 @@ import com.tzuta.firetvmirror.service.ReceiverState
 /**
  * Hosts a [PlayerView] for an AirPlay video cast. The ExoPlayer lives in [ReceiverService] (so the
  * sender's playback-info snapshot keeps working); this activity only attaches the view. Leaving the
- * screen (Back or Home) ends local playback, the sender is told playback finished.
+ * screen (Back or Home) ends local playback and the session; the server stays discoverable.
  */
+@OptIn(UnstableApi::class)
 class CastActivity : AppCompatActivity() {
     private lateinit var playerView: PlayerView
     private val binding = ServiceBinding(this, onConnected = ::onConnected)
@@ -40,6 +43,8 @@ class CastActivity : AppCompatActivity() {
             it.removeStateListener(stateListener)
             playerView.player = null
             it.castEndLocally()
+            // Not on rotation, and not when a mirror stream has already taken over.
+            if (!isChangingConfigurations && it.state.value is ReceiverState.Casting) it.endSession()
         }
         binding.unbind()
         super.onStop()
@@ -62,8 +67,17 @@ class CastActivity : AppCompatActivity() {
                 if (event.repeatCount == 0) service?.castTogglePause()
                 return true
             }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                service?.castRate(1f)
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                service?.castRate(0f)
+                return true
+            }
             KeyEvent.KEYCODE_BACK -> {
                 service?.castEndLocally()
+                if (service?.state?.value is ReceiverState.Casting) service.endSession()
                 finish()
                 return true
             }

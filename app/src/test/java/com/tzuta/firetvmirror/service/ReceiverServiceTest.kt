@@ -12,11 +12,13 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.tzuta.firetvmirror.nativebridge.AirPlayNative
 import com.tzuta.firetvmirror.settings.AppSettings
+import com.tzuta.firetvmirror.ui.IdleActivity
 import com.tzuta.firetvmirror.ui.MirrorActivity
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -29,16 +31,25 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
 import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowNetwork
+import org.robolectric.shadows.ShadowPowerManager
 
 class FakeNativeServer : NativeServer {
     val calls = mutableListOf<String>()
     var startResult = true
+    var listener: AirPlayNative.Listener? = null
+    val disconnects get() = calls.count { it == "disconnect" }
+    val starts get() = calls.count { it.startsWith("start:") }
+    val stops get() = calls.count { it == "stop" }
+
     override fun start(name: String, macAddress: String, keyFilePath: String, hlsEnabled: Boolean, listener: AirPlayNative.Listener): Boolean {
         calls += "start:$name"
+        this.listener = listener
         return startResult
     }
 
     override fun stop() { calls += "stop" }
+
+    override fun disconnect() { calls += "disconnect" }
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -55,6 +66,8 @@ class ReceiverServiceTest {
         ReceiverService.nativeServerFactory = { fake }
         ReceiverService.executorFactory = { DirectExecutorService() }
         ReceiverService.restartDebounceMs = 1000L
+        ReceiverService.startRetryDelayMs = 3000L
+        ReceiverService.sessionEndTimeoutMs = 3000L
         controller = Robolectric.buildService(ReceiverService::class.java).create()
     }
 
@@ -63,6 +76,9 @@ class ReceiverServiceTest {
         controller.destroy()
         ReceiverService.nativeServerFactory = { AirPlayNativeServer() }
         ReceiverService.executorFactory = { java.util.concurrent.Executors.newSingleThreadExecutor() }
+        ReceiverService.restartDebounceMs = 1000L
+        ReceiverService.startRetryDelayMs = 3000L
+        ReceiverService.sessionEndTimeoutMs = 3000L
     }
 
     private val service get() = controller.get()
@@ -133,28 +149,231 @@ class ReceiverServiceTest {
         assertEquals(ReceiverState.Ready, service.state.value)
     }
 
-    @Test
-    fun activityStopDoesNotStopServer() {
-        val cb = callback()
-        cb.onAvailable(network)
+    private fun ready() {
+        callback().onAvailable(network)
         advance(1500)
+        assertEquals(ReceiverState.Ready, service.state.value)
         fake.calls.clear()
+    }
 
+    private val nativeListener get() = fake.listener!!
+
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    private fun bindForActivities() {
         val binder = service.onBind(Intent())
         shadowOf(context).setComponentNameAndServiceForBindService(ComponentName(context, ReceiverService::class.java), binder)
+    }
+
+    private fun enterMirroring() {
+        nativeListener.onVideoFormat(1280, 720)
+        idle()
+        assertTrue(service.state.value is ReceiverState.Mirroring)
+    }
+
+    private fun enterCasting(url: String = "http://localhost/x.m3u8") {
+        nativeListener.onHlsPlay(url, 0f)
+        idle()
+        assertTrue(service.state.value is ReceiverState.Casting)
+    }
+
+    @Test
+    fun leavingMirrorActivityEndsSessionButKeepsServer() {
+        ready()
+        bindForActivities()
+        enterMirroring()
+        shadowOf(context).clearNextStartedActivities()
+
         val activity = Robolectric.buildActivity(MirrorActivity::class.java)
         activity.create().start().resume()
+        idle()
         activity.pause().stop().destroy()
-        shadowOf(Looper.getMainLooper()).idle()
+        idle()
 
-        assertTrue("server stopped by activity: ${fake.calls}", fake.calls.none { it == "stop" })
+        assertEquals(1, fake.disconnects)
+        assertEquals(0, fake.stops)
+        assertEquals(0, fake.starts)
+    }
+
+    @Test
+    fun mirrorActivityStopDoesNotDisconnectWhenCasting() {
+        ready()
+        bindForActivities()
+        enterMirroring()
+        // RTP_TO_HLS_TEARDOWN switch: state moves to Casting while MirrorActivity is still on screen.
+        val activity = Robolectric.buildActivity(MirrorActivity::class.java)
+        activity.create().start().resume()
+        idle()
+        enterCasting()
+        activity.pause().stop().destroy()
+        idle()
+
+        assertEquals(0, fake.disconnects)
+    }
+
+    @Test
+    fun mirrorActivityConfigurationChangeDoesNotDisconnect() {
+        ready()
+        bindForActivities()
+        enterMirroring()
+        val activity = Robolectric.buildActivity(MirrorActivity::class.java)
+        activity.create().start().resume()
+        idle()
+        activity.configurationChange()
+        idle()
+
+        assertEquals(0, fake.disconnects)
+    }
+
+    @Test
+    fun endSessionIsIdempotentAndIgnoredWhenReady() {
+        ready()
+        service.endSession()
+        assertEquals(0, fake.disconnects)
+
+        enterMirroring()
+        service.endSession()
+        service.endSession()
+        assertEquals(1, fake.disconnects)
+    }
+
+    @Test
+    fun endSessionFallsBackToReadyWhenNoCloseArrives() {
+        ready()
+        enterMirroring()
+        service.endSession()
+        advance(2500)
+        assertTrue(service.state.value is ReceiverState.Mirroring)
+        advance(1000)
+        assertEquals(ReceiverState.Ready, service.state.value)
+        assertEquals(0, fake.stops)
+        assertEquals(0, fake.starts)
+    }
+
+    @Test
+    fun endSessionSafetyNetDoesNotKillNewSession() {
+        ready()
+        enterMirroring()
+        service.endSession()
+        nativeListener.onConnectionClosed(0)
+        idle()
+        assertEquals(ReceiverState.Ready, service.state.value)
+        nativeListener.onVideoFormat(1920, 1080)
+        idle()
+        advance(5000)
+        assertEquals(ReceiverState.Mirroring(1920, 1080), service.state.value)
     }
 
     @Test
     fun foregroundNotificationAndLocksHeld() {
         assertNotNull(shadowOf(service).lastForegroundNotification)
-        val wifi = context.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
-        assertNotNull(wifi)
+        val lock = service.multicastLockForTest
+        assertNotNull(lock)
+        assertTrue("multicast lock held", lock!!.isHeld)
+
+        controller.destroy()
+        assertFalse("multicast lock released", lock.isHeld)
+        controller = Robolectric.buildService(ReceiverService::class.java).create() // for tearDown
+    }
+
+    @Test
+    fun wakeLockHeldOnlyDuringSession() {
+        ready()
+        assertNull(ShadowPowerManager.getLatestWakeLock())
+        enterMirroring()
+        val lock = ShadowPowerManager.getLatestWakeLock()
+        assertNotNull(lock)
+        assertTrue(lock!!.isHeld)
+
+        nativeListener.onConnectionClosed(0)
+        idle()
+        assertFalse(lock.isHeld)
+    }
+
+    @Test
+    fun listenerDrivenTransitions() {
+        ready()
+        enterCasting("http://localhost/a.m3u8")
+        assertEquals(ReceiverState.Casting("http://localhost/a.m3u8"), service.state.value)
+
+        nativeListener.onHlsStop()
+        idle()
+        assertEquals(ReceiverState.Ready, service.state.value)
+
+        enterCasting()
+        nativeListener.onConnectionClosed(0)
+        idle()
+        assertEquals(ReceiverState.Ready, service.state.value)
+
+        enterMirroring()
+        assertEquals(ReceiverState.Mirroring(1280, 720), service.state.value)
+        nativeListener.onConnectionClosed(1)
+        idle()
+        assertEquals(ReceiverState.Ready, service.state.value)
+        assertEquals(0, fake.stops)
+    }
+
+    @Test
+    fun mirroringLaunchesMirrorActivity() {
+        ready()
+        shadowOf(context).clearNextStartedActivities()
+        enterMirroring()
+        val started = shadowOf(context).nextStartedActivity
+        assertEquals(MirrorActivity::class.java.name, started.component?.className)
+    }
+
+    @Test
+    fun hlsPlayIgnoredWhileStopped() {
+        ready()
+        callback().onLost(network)
+        idle()
+        assertEquals(ReceiverState.Stopped, service.state.value)
+        nativeListener.onHlsPlay("http://localhost/a.m3u8", 0f)
+        idle()
+        assertEquals(ReceiverState.Stopped, service.state.value)
+        assertNull(service.castPlayer())
+    }
+
+    @Test
+    fun sideEffectsKeepStateOrderAcrossThreads() {
+        ready()
+        val threads = (0 until 2).map { n ->
+            Thread {
+                repeat(300) {
+                    if ((it + n) % 2 == 0) nativeListener.onVideoFormat(1280, 720) else nativeListener.onConnectionClosed(0)
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        idle()
+        idle()
+        val s = service.state.value
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val text = shadowOf(nm.activeNotifications.first { it.id == 1 }.notification).contentText.toString()
+        assertEquals(if (s is ReceiverState.Mirroring) "Mirroring" else "Ready", text)
+        assertEquals(s is ReceiverState.Mirroring, ShadowPowerManager.getLatestWakeLock()?.isHeld ?: false)
+    }
+
+    @Test
+    fun pictureSizeClearedOnClose() {
+        ready()
+        service.onPictureSizeForTest(1280, 720)
+        assertEquals(1280 to 720, service.currentPictureSize())
+        nativeListener.onConnectionClosed(0)
+        idle()
+        assertNull(service.currentPictureSize())
+
+        service.onPictureSizeForTest(640, 480)
+        nativeListener.onVideoFormat(1920, 1080)
+        idle()
+        assertNull(service.currentPictureSize())
+    }
+
+    @Test
+    fun notificationOpensIdleActivity() {
+        val pi = shadowOf(shadowOf(service).lastForegroundNotification.contentIntent)
+        assertEquals(IdleActivity::class.java.name, pi.savedIntent.component?.className)
     }
 
     @Test
@@ -164,6 +383,33 @@ class ReceiverServiceTest {
         cb.onAvailable(network)
         advance(1500)
         assertEquals(ReceiverState.Stopped, service.state.value)
+    }
+
+    @Test
+    fun startFailureRetriesThreeTimesThenGivesUp() {
+        fake.startResult = false
+        callback().onAvailable(network)
+        advance(1500)
+        assertEquals(1, fake.starts)
+        advance(3000)
+        assertEquals(2, fake.starts)
+        advance(3000)
+        assertEquals(3, fake.starts)
+        advance(3000)
+        assertEquals(4, fake.starts)
+        advance(10000)
+        assertEquals(4, fake.starts)
+        assertEquals(ReceiverState.Stopped, service.state.value)
+    }
+
+    @Test
+    fun startRetrySucceedsLater() {
+        fake.startResult = false
+        callback().onAvailable(network)
+        advance(1500)
+        fake.startResult = true
+        advance(3000)
+        assertEquals(ReceiverState.Ready, service.state.value)
     }
 
     @Test

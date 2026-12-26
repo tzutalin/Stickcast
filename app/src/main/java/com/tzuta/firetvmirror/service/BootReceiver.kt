@@ -3,7 +3,6 @@ package com.tzuta.firetvmirror.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import androidx.core.content.ContextCompat
 import com.tzuta.firetvmirror.settings.AppSettings
 
 /** Starts the receiver service after boot when "start on boot" is enabled. */

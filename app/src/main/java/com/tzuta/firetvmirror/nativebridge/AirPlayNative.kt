@@ -44,5 +44,8 @@ object AirPlayNative {
     /** Stops the receiver; safe to call when not running. */
     external fun stop()
 
+    /** Drops the connected sender(s) while the server and mDNS keep running; onConnectionClosed follows. */
+    external fun disconnectClients()
+
     external fun isRunning(): Boolean
 }

@@ -5,6 +5,8 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
 import androidx.appcompat.app.AppCompatActivity
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.tzuta.firetvmirror.R
 import com.tzuta.firetvmirror.service.ReceiverService
@@ -12,9 +14,10 @@ import com.tzuta.firetvmirror.service.ReceiverState
 
 /**
  * Full-screen display for an AirPlay mirror session. The decoder lives in [ReceiverService]; this
- * activity only attaches its surface. Leaving (Home or Back) detaches the surface and never stops the
- * server; Back ends the local display only, audio and the session continue until the sender stops.
+ * activity only attaches its surface. Leaving (Back or Home) detaches the surface and ends the session
+ * ([ReceiverService.endSession] drops the sender); the server stays up and discoverable.
  */
+@OptIn(UnstableApi::class) // AspectRatioFrameLayout.setAspectRatio
 class MirrorActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var surfaceView: SurfaceView
     private lateinit var aspectFrame: AspectRatioFrameLayout
@@ -41,6 +44,8 @@ class MirrorActivity : AppCompatActivity(), SurfaceHolder.Callback {
             it.setPictureSizeListener(null)
             it.removeStateListener(stateListener)
             it.setMirrorSurface(null) // detach only; the server keeps running
+            // Not on rotation, and not once a mirror->cast switch has moved the state on to Casting.
+            if (!isChangingConfigurations && it.state.value is ReceiverState.Mirroring) it.endSession()
         }
         binding.unbind()
         super.onStop()

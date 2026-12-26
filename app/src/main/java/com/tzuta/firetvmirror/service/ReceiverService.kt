@@ -3,6 +3,7 @@ package com.tzuta.firetvmirror.service
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -33,6 +34,7 @@ import com.tzuta.firetvmirror.nativebridge.DeviceIdentity
 import com.tzuta.firetvmirror.nativebridge.ResetType
 import com.tzuta.firetvmirror.settings.AppSettings
 import com.tzuta.firetvmirror.ui.CastActivity
+import com.tzuta.firetvmirror.ui.IdleActivity
 import com.tzuta.firetvmirror.ui.MirrorActivity
 import java.net.Inet4Address
 import java.util.concurrent.ExecutorService
@@ -64,6 +66,7 @@ class ReceiverService : Service() {
     private val stateListeners = CopyOnWriteArrayList<(ReceiverState) -> Unit>()
 
     private var multicastLock: WifiManager.MulticastLock? = null
+    internal val multicastLockForTest: WifiManager.MulticastLock? get() = multicastLock
     private var wakeLock: PowerManager.WakeLock? = null
 
     private val video = VideoRenderer(onPictureSize = { w, h -> main.post { onPictureSize(w, h) } })
@@ -89,7 +92,9 @@ class ReceiverService : Service() {
     private var connectivity: ConnectivityManager? = null
     private var currentNetwork: Network? = null
     private var currentIpv4: Set<String>? = null
-    private val restartRunnable = Runnable { restartNative() }
+    private var startAttempt = 0
+    private val restartRunnable = Runnable { startAttempt = 0; restartNative() }
+    private val retryRunnable = Runnable { restartNative() }
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             main.post {
@@ -117,6 +122,7 @@ class ReceiverService : Service() {
                 currentNetwork = null
                 currentIpv4 = null
                 main.removeCallbacks(restartRunnable)
+                main.removeCallbacks(retryRunnable)
                 dispatch(ReceiverEvent.NetworkLost)
                 resetMedia()
                 nativeExecutor.execute {
@@ -166,22 +172,54 @@ class ReceiverService : Service() {
 
     /** Thread-safe: applies [event] and runs side effects of any state change on the main thread. */
     private fun dispatch(event: ReceiverEvent) {
-        val change = synchronized(stateFlow) {
+        // Posting inside the lock keeps the side effects in the same order as the state changes.
+        synchronized(stateFlow) {
             val old = stateFlow.value
             val new = reduce(old, event)
             stateFlow.value = new
-            old to new
+            if (old != new) main.post { onStateChanged(old, new) }
         }
-        val (old, new) = change
-        if (old == new) return
-        main.post { onStateChanged(old, new) }
     }
 
     private fun onStateChanged(old: ReceiverState, new: ReceiverState) {
+        if (endingFrom != null && stateFlow.value != endingFrom) {
+            endingFrom = null
+            main.removeCallbacks(sessionEndFallback)
+        }
         updateWakeLock(new)
         getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(new))
         if (new is ReceiverState.Mirroring && old !is ReceiverState.Mirroring) launchActivity(MirrorActivity::class.java)
         notifyStateListeners()
+    }
+
+    /**
+     * Ends the current mirror/cast session from the TV side (Back/Home): drops the sender through the
+     * native server (which stays up and discoverable). The resulting onConnectionClosed moves the state
+     * to Ready; if none arrives within [sessionEndTimeoutMs] the state is forced to Ready locally.
+     * Main thread. Idempotent while an end is pending.
+     */
+    fun endSession() {
+        val from = stateFlow.value
+        if (from !is ReceiverState.Mirroring && from !is ReceiverState.Casting) return
+        if (endingFrom != null) return
+        endingFrom = from
+        Log.i(TAG, "endSession from $from")
+        nativeExecutor.execute { server.disconnect() }
+        main.postDelayed(sessionEndFallback, sessionEndTimeoutMs)
+    }
+
+    private var endingFrom: ReceiverState? = null
+    private val sessionEndFallback = Runnable {
+        val from = endingFrom ?: return@Runnable
+        endingFrom = null
+        if (stateFlow.value == from) {
+            Log.w(TAG, "no onConnectionClosed after endSession; going Ready locally")
+            video.reset()
+            audio.release()
+            cast?.stop()
+            pictureSize = null
+            dispatch(ReceiverEvent.Closed(0))
+        }
     }
 
     /** Called on the main thread (immediately with the current state). Activities finish themselves from it. */
@@ -219,13 +257,16 @@ class ReceiverService : Service() {
     /** Main thread. Debounced so a burst of network callbacks causes one stop+start. */
     private fun scheduleRestart() {
         main.removeCallbacks(restartRunnable)
+        main.removeCallbacks(retryRunnable)
         main.postDelayed(restartRunnable, restartDebounceMs)
     }
 
     /** Re-announce on the (possibly new) network so mdnsd re-samples the IPv4 address. */
     private fun restartNative() {
+        main.removeCallbacks(retryRunnable)
         dispatch(ReceiverEvent.Stopped)
         resetMedia()
+        pictureSize = null
         val settings = AppSettings.from(this)
         val mac = DeviceIdentity.macAddress(DeviceIdentity.prefs(this))
         val keyPath = DeviceIdentity.keyFile(this).absolutePath
@@ -234,8 +275,21 @@ class ReceiverService : Service() {
             server.stop()
             val ok = server.start(name, mac, keyPath, true, listener)
             Log.i(TAG, "native start ok=$ok")
-            if (ok) dispatch(ReceiverEvent.Started)
+            if (ok) dispatch(ReceiverEvent.Started) else main.post { scheduleStartRetry() }
         }
+    }
+
+    /** Main thread. A failed start (e.g. port still held after a rapid stop) is retried a few times. */
+    private fun scheduleStartRetry() {
+        if (currentNetwork == null) return // network gone: the next onAvailable restarts
+        if (startAttempt >= MAX_START_RETRIES) {
+            Log.e(TAG, "native start failed; giving up after $startAttempt retries")
+            return
+        }
+        startAttempt++
+        Log.w(TAG, "native start failed; retry $startAttempt/$MAX_START_RETRIES in ${startRetryDelayMs}ms")
+        main.removeCallbacks(retryRunnable)
+        main.postDelayed(retryRunnable, startRetryDelayMs)
     }
 
     /** Drops any decoder/audio/cast session (safe from any thread except where noted). */
@@ -256,6 +310,8 @@ class ReceiverService : Service() {
         pictureSizeListener = listener
     }
 
+    internal fun onPictureSizeForTest(w: Int, h: Int) = onPictureSize(w, h)
+
     private fun onPictureSize(w: Int, h: Int) {
         Log.i(TAG, "picture ${w}x$h")
         pictureSize = w to h
@@ -268,6 +324,9 @@ class ReceiverService : Service() {
     fun castTogglePause() { cast?.togglePause() }
 
     fun castEndLocally() { cast?.endLocally() }
+
+    /** Media-key play/pause from the remote: rate > 0 plays, otherwise pauses. */
+    fun castRate(rate: Float) { cast?.rate(rate) }
 
     private fun castController(): CastController {
         cast?.let { return it }
@@ -326,6 +385,9 @@ class ReceiverService : Service() {
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
+            .setContentIntent(
+                PendingIntent.getActivity(this, 0, Intent(this, IdleActivity::class.java), PendingIntent.FLAG_IMMUTABLE),
+            )
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
@@ -349,14 +411,14 @@ class ReceiverService : Service() {
             // reset()/release() only post to their own threads, so they are safe here.
             video.reset()
             audio.release() // reusable: next onAudioFormat restarts it
-            main.post { cast?.stop() }
+            main.post { cast?.stop(); pictureSize = null }
             dispatch(ReceiverEvent.Closed(reason))
         }
 
         override fun onVideoFormat(width: Int, height: Int) {
             logOnce("vfmt", "onVideoFormat ${width}x$height")
             // A mirroring stream took over while a cast was showing.
-            main.post { if (castActive) cast?.stop() }
+            main.post { pictureSize = null; if (castActive) cast?.stop() }
             video.onFormat(width, height)
             dispatch(ReceiverEvent.VideoFormat(width, height))
         }
@@ -399,6 +461,10 @@ class ReceiverService : Service() {
 
         override fun onHlsPlay(url: String, startPositionSec: Float) {
             Log.i(TAG, "onHlsPlay $url @$startPositionSec")
+            if (stateFlow.value == ReceiverState.Stopped) {
+                Log.w(TAG, "onHlsPlay ignored while stopped")
+                return
+            }
             dispatch(ReceiverEvent.HlsPlay(url))
             main.post { castController().play(url, startPositionSec) }
         }
@@ -426,11 +492,14 @@ class ReceiverService : Service() {
         private const val TAG = "ReceiverService"
         private const val CHANNEL_ID = "receiver"
         private const val NOTIFICATION_ID = 1
+        private const val MAX_START_RETRIES = 3
 
         /** Test seams. */
         internal var nativeServerFactory: () -> NativeServer = { AirPlayNativeServer() }
         internal var executorFactory: () -> ExecutorService = { Executors.newSingleThreadExecutor() }
         internal var restartDebounceMs = 1000L
+        internal var startRetryDelayMs = 3000L
+        internal var sessionEndTimeoutMs = 3000L
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, ReceiverService::class.java))
