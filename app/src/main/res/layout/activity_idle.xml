@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/background_dark">
@@ -8,6 +9,16 @@
         android:id="@+id/spike_surface"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
+
+    <!-- TEMPORARY (Task 7 moves casting into CastActivity): local HLS player, shown only during a cast. -->
+    <androidx.media3.ui.PlayerView
+        android:id="@+id/cast_player"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:visibility="gone"
+        app:use_controller="false"
+        app:show_buffering="when_playing" />
 
     <TextView
         android:id="@+id/idle_title"
