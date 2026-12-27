@@ -616,6 +616,31 @@ class ReceiverServiceTest {
         return next != 0L && next - android.os.SystemClock.uptimeMillis() <= CastController.REFRESH_INTERVAL_MS
     }
 
+    /** The Fire TV screensaver covers new activities: a session must wake the screen, then let it be. */
+    private fun assertScreenWoken() {
+        val lock = service.screenWakeLockForTest
+        assertNotNull("screen woken", lock)
+        assertEquals("stickcast:wake", shadowOf(lock).tag)
+        assertEquals(1, shadowOf(lock).timesHeld)
+        assertFalse("wake-up lock not kept", lock!!.isHeld)
+    }
+
+    @Test
+    fun castWakesTheScreen() {
+        ready()
+        assertNull(service.screenWakeLockForTest)
+        enterCasting()
+        assertScreenWoken()
+    }
+
+    @Test
+    fun mirroringWakesTheScreen() {
+        ready()
+        enterMirroring()
+        assertScreenWoken()
+        assertTrue("session lock still held", ShadowPowerManager.getLatestWakeLock()!!.isHeld)
+    }
+
     @Test
     fun castTickerRunsOnlyWhileCastIsActive() {
         ready()

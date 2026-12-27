@@ -225,9 +225,9 @@ class ReceiverService : Service() {
 
     private fun onStateChanged(old: ReceiverState, new: ReceiverState) {
         if (destroyed) return // a late callback from the stopping native server must not re-post or launch anything
+        if (new is ReceiverState.Mirroring && old !is ReceiverState.Mirroring) launchActivity(MirrorActivity::class.java)
         updateWakeLock(new)
         getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(new))
-        if (new is ReceiverState.Mirroring && old !is ReceiverState.Mirroring) launchActivity(MirrorActivity::class.java)
         if (new == ReceiverState.Ready && renamePending && currentNetwork != null) scheduleRestart(renameOnly = true)
         notifyStateListeners()
     }
@@ -291,6 +291,29 @@ class ReceiverService : Service() {
                     .apply { setReferenceCounted(false); acquire() }
             }
         } else releaseWakeLock()
+    }
+
+    internal var screenWakeLockForTest: PowerManager.WakeLock? = null
+        private set
+
+    /**
+     * Turns the screen on and ends the screensaver (a dream), which otherwise stays on top of the cast or
+     * mirror activity: the video plays, but behind the screensaver. Acquiring a screen wake lock with
+     * ACQUIRE_CAUSES_WAKEUP wakes the device; releasing it right away leaves keeping the screen on to the
+     * activity's FLAG_KEEP_SCREEN_ON.
+     */
+    @Suppress("DEPRECATION") // SCREEN_BRIGHT_WAKE_LOCK: the only way for an app to wake the screen from a service
+    private fun wakeScreen() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        runCatching {
+            pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                PowerManager.ON_AFTER_RELEASE, "stickcast:wake").apply {
+                setReferenceCounted(false)
+                acquire(WAKE_SCREEN_MS)
+                release()
+                screenWakeLockForTest = this
+            }
+        }.onFailure { Log.w(TAG, "cannot wake the screen", it) }
     }
 
     private fun releaseWakeLock() {
@@ -465,6 +488,7 @@ class ReceiverService : Service() {
      * activity start limits apply and this would need a full-screen-intent notification instead.
      */
     private fun launchActivity(cls: Class<*>) {
+        wakeScreen()
         try {
             startActivity(Intent(this, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: RuntimeException) {
@@ -612,6 +636,7 @@ class ReceiverService : Service() {
         private const val TAG = "ReceiverService"
         private const val CHANNEL_ID = "receiver"
         private const val NOTIFICATION_ID = 1
+        private const val WAKE_SCREEN_MS = 1_000L
         private const val MAX_START_RETRIES = 3
 
         /** Test seams. */
