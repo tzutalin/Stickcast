@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- UxPlay serves the rewritten HLS playlists over plain HTTP on loopback. -->
-<network-security-config>
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">localhost</domain>
-        <domain includeSubdomains="false">127.0.0.1</domain>
-    </domain-config>
+<!--
+  Android can't scope cleartext to IP ranges, so the platform allows it and CastController
+  enforces the real policy: plain http:// only to loopback (UxPlay's HLS proxy) or a
+  private-LAN IP literal (a sender's own media relay, e.g. a phone). See CastMedia.cleartextAllowed.
+-->
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <!-- Intentional: CastMedia.cleartextAllowed is the real policy (see comment above). -->
+    <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration" />
 </network-security-config>

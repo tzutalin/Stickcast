@@ -87,4 +87,4 @@ Install `release.apk` (or the Appstore build) and check:
 - [ ] Stop mirroring from the iPhone Control Center: the TV returns to the idle screen (no black screen)
 - [ ] Mirror to cast switch, second iPhone taking over, and a Wi-Fi toggle all recover
 
-Expected, not a bug: a cast of a plain `http://` URL from a non-localhost host (for example a NAS on the LAN) is blocked by the cleartext policy (`res/xml/network_security_config.xml`); the log shows a cleartext error. HTTPS sources and the receiver's own localhost proxy work.
+Expected, not a bug: a cast of a plain `http://` URL is refused unless its host is localhost or a private-LAN IP literal (`CastMedia.cleartextAllowed`); the log shows "refusing plain http:// cast". HTTPS sources, LAN-IP sources (for example a NAS at `http://192.168.1.10/...`) and the receiver's own localhost proxy work.

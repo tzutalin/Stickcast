@@ -253,4 +253,25 @@ class CastControllerTest {
         assertFalse(CastMedia.isHls("https://h/video.mp4?playlist=x.m3u8"))
         assertFalse(CastMedia.isHls("https://h/stream"))
     }
+
+    @Test
+    fun cleartextOnlyToLoopbackOrPrivateLanIps() {
+        listOf(
+            "http://localhost:7000/a.m3u8", "http://127.0.0.1:7000/a.m3u8", "http://10.0.0.127:48123/r/x/a.m3u8",
+            "http://192.168.1.5/v.mp4", "http://172.20.0.2/v.mp4", "http://[fe80::1%25wlan0]:80/a.m3u8",
+            "http://[fd00::5]/a.m3u8", "https://cdn.example.com/a.m3u8", "u",
+        ).forEach { assertTrue(it, CastMedia.cleartextAllowed(it)) }
+        listOf(
+            "http://cdn.example.com/a.m3u8", "http://8.8.8.8/a.m3u8", "http://172.32.0.1/a", "http://10.0.0.300/a",
+            "http://10.0.0.1.nip.io/a", "http://[2001:db8::1]/a", "http:///a",
+        ).forEach { assertFalse(it, CastMedia.cleartextAllowed(it)) }
+    }
+
+    @Test
+    fun publicCleartextCastIsRefusedAndReportedEnded() {
+        controller.play("http://cdn.example.com/a.m3u8", 0f)
+        assertFalse(player.calls.any { it.startsWith("setMediaItem") })
+        assertEquals(1, errors.size)
+        assertEquals(-1f, controller.playbackInfo()[0])
+    }
 }

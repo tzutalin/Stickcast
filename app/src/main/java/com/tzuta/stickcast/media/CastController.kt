@@ -27,6 +27,14 @@ class CastController(
      * Clears any latched ENDED state.
      */
     fun play(url: String, startSec: Float) {
+        if (!CastMedia.cleartextAllowed(url)) {
+            logError("refusing plain http:// cast from a non-LAN host", null)
+            player.stop()
+            ended = true
+            setActive(false)
+            refresh()
+            return
+        }
         ended = false
         player.setMediaItem(url)
         player.prepare()
@@ -132,4 +140,33 @@ object CastMedia {
     /** True when the URL path (ignoring query/fragment) ends with .m3u8; otherwise let the player infer the type. */
     fun isHls(url: String): Boolean =
         url.substringBefore('#').substringBefore('?').endsWith(".m3u8", ignoreCase = true)
+
+    /**
+     * Plain http:// is only allowed to localhost or a private-LAN IP literal (10/8, 172.16/12,
+     * 192.168/16, 169.254/16, fc00::/7, fe80::/10). Host names are refused so DNS can't point a
+     * "LAN" name at the internet. Other schemes are left to the player.
+     */
+    fun cleartextAllowed(url: String): Boolean {
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return true
+        if (!uri.scheme.equals("http", ignoreCase = true)) return true
+        // URI leaves host null for a zoned IPv6 literal like [fe80::1%25wlan0], so fall back to the authority.
+        val raw = uri.host ?: uri.rawAuthority?.substringAfter('@')?.takeIf { it.startsWith("[") }?.substringBefore(']')
+        val host = raw?.removePrefix("[")?.removeSuffix("]")?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+        if (host == "localhost") return true
+        return isPrivateIpLiteral(host)
+    }
+
+    private fun isPrivateIpLiteral(host: String): Boolean {
+        val v4 = host.split('.')
+        if (v4.size == 4) {
+            val b = v4.map { it.toIntOrNull()?.takeIf { n -> n in 0..255 && it.length in 1..3 } ?: return false }
+            return b[0] == 127 || b[0] == 10 || (b[0] == 172 && b[1] in 16..31) ||
+                (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254)
+        }
+        val h = host.substringBefore('%') // drop an IPv6 zone id
+        if (':' !in h || !h.all { it.isDigit() || it in 'a'..'f' || it == ':' || it == '.' }) return false
+        if (h == "::1") return true
+        val first = h.substringBefore(':').toIntOrNull(16) ?: return false
+        return first and 0xfe00 == 0xfc00 || first and 0xffc0 == 0xfe80
+    }
 }
